@@ -24,7 +24,7 @@ const Version = "emx.engine/v1"
 // Known model formats and APIs. Manifests may only use these; a new format or
 // API is a spec change, so routing and the gateway stay in agreement.
 var (
-	Formats = []string{"gguf", "safetensors", "strata-config", "flare-core"}
+	Formats = []string{"gguf", "safetensors", "strata-config", "flare-core", "any"}
 	APIs    = map[string]string{
 		"chat":        "/v1/chat/completions",
 		"completions": "/v1/completions",
@@ -369,6 +369,17 @@ func (m *Manifest) HasAPI(api string) bool { return contains(m.Capabilities.APIs
 
 // HasFormat reports whether the engine loads models of format f.
 func (m *Manifest) HasFormat(f string) bool { return contains(m.Capabilities.Formats, f) }
+
+// PriorityFor returns the routing priority for format f, falling back to "any" when the engine declares it.
+func (m *Manifest) PriorityFor(f string) int {
+	if p, ok := m.Routing.Priority[f]; ok {
+		return p
+	}
+	if contains(m.Capabilities.Formats, "any") {
+		return m.Routing.Priority["any"]
+	}
+	return 0
+}
 
 // AcceptsQuant reports whether the engine loads weights quantized with q ("" = unquantized/unknown).
 func (m *Manifest) AcceptsQuant(q string) bool {

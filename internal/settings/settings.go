@@ -455,7 +455,13 @@ func AddModel(a *app.App, s ModelSpec) (Added, Result, error) {
 	if s.VRAMMiB < 0 || s.IdleUnload < 0 || s.MaxConcurrency < 0 || s.Devices < 0 {
 		return out, res, errs.New(errs.Usage, "model add: vram_mib, idle_unload, max_concurrency and devices must be >= 0")
 	}
-	info, err := model.Inspect(s.Source)
+	inspectFn := model.Inspect
+	if s.Engine != "" {
+		if eng, eerr := a.Engine(s.Engine); eerr == nil && eng.HasFormat("any") {
+			inspectFn = model.InspectAny
+		}
+	}
+	info, err := inspectFn(s.Source)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return out, res, errs.Wrap(errs.NotFound, err)

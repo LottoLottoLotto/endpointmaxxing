@@ -313,6 +313,52 @@ func inspectStrata(source, path string) (*Info, error) {
 	return info, nil
 }
 
+// InspectAny works like Inspect, but accepts any existing local file or directory
+// as format "any" when no built-in format matches (for engines declaring capabilities.formats: [any]
+// that validate their own model files). Missing paths still return os.ErrNotExist.
+func InspectAny(source string) (*Info, error) {
+	info, err := Inspect(source)
+	if err == nil {
+		return info, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	p := paths.Expand(source)
+	st, serr := os.Stat(p)
+	if serr != nil {
+		return nil, err
+	}
+	abs, aerr := filepath.Abs(p)
+	if aerr != nil {
+		return nil, aerr
+	}
+	return &Info{
+		Source: source,
+		Path:   abs,
+		Ref:    abs,
+		Format: "any",
+		Bytes:  pathBytes(abs, st),
+	}, nil
+}
+
+func pathBytes(abs string, st os.FileInfo) int64 {
+	if !st.IsDir() {
+		return st.Size()
+	}
+	var total int64
+	_ = filepath.WalkDir(abs, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if fi, ferr := d.Info(); ferr == nil && fi.Mode().IsRegular() {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
+}
+
 func fileSize(p string) int64 {
 	st, err := os.Stat(p)
 	if err != nil {

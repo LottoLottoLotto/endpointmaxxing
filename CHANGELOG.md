@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `any` model format in `emx.engine/v1` (`capabilities.formats: [any]`): engines
+  that validate their own model files can declare `any` to accept any existing
+  local model file or directory (such as Mistral `params.json` checkpoints or
+  custom engine packs) when pinned with `--engine <id>`. Recognized formats
+  (`gguf`, `safetensors`, `strata-config`, `flare-core`) keep their existing
+  strict detection and routing priority; `any` engines with `priority: {any: 0}`
+  never displace format-specific engines automatically. Memory placement sums
+  regular files in the path for `weights` mode and places whole chips as usual
+  for Tenstorrent accelerators.
+
 ## [0.3.6] - 2026-11-28
 
 ### Added

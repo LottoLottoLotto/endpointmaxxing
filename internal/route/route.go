@@ -37,7 +37,8 @@ func Rank(m Model, engines []*spec.Manifest, installed func(id string) bool, pre
 			c.Compatible = false
 			c.Reasons = append(c.Reasons, "model is pinned to "+m.Engine)
 		}
-		if !e.HasFormat(m.Format) {
+		formatOK := e.HasFormat(m.Format) || (e.HasFormat("any") && (m.Format == "any" || m.Engine == e.ID))
+		if !formatOK {
 			c.Compatible = false
 			c.Reasons = append(c.Reasons, fmt.Sprintf("does not load %s", m.Format))
 		}
@@ -50,7 +51,7 @@ func Rank(m Model, engines []*spec.Manifest, installed func(id string) bool, pre
 		if !c.Installed {
 			c.Reasons = append(c.Reasons, "not installed")
 		}
-		c.Score = e.Routing.Priority[m.Format]
+		c.Score = e.PriorityFor(m.Format)
 		for i, id := range prefer[m.Format] {
 			if id == e.ID {
 				c.Score = 1000 - i

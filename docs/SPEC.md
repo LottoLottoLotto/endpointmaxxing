@@ -111,7 +111,8 @@ flags:                           # unified flag -> engine arguments/env; omitted
   flash_attn: [--flash-attn]                   # bool flags: added only when true
 
 capabilities:
-  formats: [gguf]                # gguf | safetensors | strata-config | flare-core
+  formats: [gguf]                # gguf | safetensors | strata-config | flare-core | any
+                                 # ("any": accepts any local model file or directory; the engine validates it)
   quantizations: ["*"]           # checkpoint quant methods accepted ("*" = any): config.json quant_method (fp8, gptq, awq, ...)
                                  # or "mlx" for MLX checkpoints; GGUF file types are not checked
   apis: [chat, completions]      # chat | completions | embeddings | responses | messages | rerank

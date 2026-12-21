@@ -219,7 +219,15 @@ type Target struct {
 // ResolveModel accepts a registered name, a path or a repo id.
 func (a *App) ResolveModel(ref string) (*Target, error) {
 	if m, ok := a.RegisteredModel(ref); ok {
-		info, err := model.Inspect(m.Source)
+		inspectFn := model.Inspect
+		if m.Format == "any" {
+			inspectFn = model.InspectAny
+		} else if m.Engine != "" {
+			if eng, eerr := a.Engine(m.Engine); eerr == nil && eng.HasFormat("any") {
+				inspectFn = model.InspectAny
+			}
+		}
+		info, err := inspectFn(m.Source)
 		if err != nil {
 			return nil, errs.Wrap(errs.NotFound, fmt.Errorf("model %s: %w", m.Name, err))
 		}
