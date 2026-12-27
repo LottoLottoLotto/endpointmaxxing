@@ -22,6 +22,7 @@ type metrics struct {
 	ttft      map[string]*histogram
 	duration  map[string]*histogram
 	failovers map[string]int64      // instance
+	routes    map[[2]string]int64   // model, cache-route outcome
 	restarts  map[string]int64      // model
 	evictions map[[2]string]int64   // evicted model, for model
 	flags     map[[3]string]int64   // rule, severity, action
@@ -65,7 +66,7 @@ func (h *histogram) observe(v float64) {
 
 func newMetrics() *metrics {
 	return &metrics{requests: map[[4]string]int64{}, tokens: map[[3]string]int64{}, ttft: map[string]*histogram{},
-		duration: map[string]*histogram{}, failovers: map[string]int64{}, restarts: map[string]int64{},
+		duration: map[string]*histogram{}, failovers: map[string]int64{}, routes: map[[2]string]int64{}, restarts: map[string]int64{},
 		evictions: map[[2]string]int64{}, flags: map[[3]string]int64{}, category: map[[2]string]int64{},
 		errorKind: map[[2]string]int64{}, cost: map[[2]string]float64{}}
 }
@@ -146,6 +147,12 @@ func (m *metrics) denialUnstored() {
 func (m *metrics) failover(in *runtime.Instance) {
 	m.mu.Lock()
 	m.failovers[in.ID]++
+	m.mu.Unlock()
+}
+
+func (m *metrics) cacheRouted(model, outcome string) {
+	m.mu.Lock()
+	m.routes[[2]string{model, outcome}]++
 	m.mu.Unlock()
 }
 
@@ -302,6 +309,10 @@ func (g *Gateway) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	p.head("emx_failovers_total", "counter", "Requests moved to another replica after an instance failed.")
 	for id, n := range m.failovers {
 		p.sample("emx_failovers_total", []string{"instance", id}, float64(n))
+	}
+	p.head("emx_cache_route_total", "counter", "Requests routed among a model's replicas by prompt cache (gateway.cache_routing), by outcome.")
+	for k, n := range m.routes {
+		p.sample("emx_cache_route_total", []string{"model", k[0], "outcome", k[1]}, float64(n))
 	}
 	p.head("emx_restarts_total", "counter", "Automatic restarts after crashes or failed health checks.")
 	for model, n := range m.restarts {

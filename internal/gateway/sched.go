@@ -100,6 +100,15 @@ func (g *Gateway) pick(ctx context.Context, model, api string) ([]*runtime.Insta
 	if ins, err := g.ready(ctx, model, api); len(ins) > 0 || err != nil {
 		return ins, false, err
 	}
+	_, registered := g.App.RegisteredModel(model)
+	if !registered {
+		// A model only an endpoint serves cannot be started here: say which endpoint is not answering.
+		for _, in := range g.endpointInstances(ctx) {
+			if contains(in.Serves, model) {
+				return nil, false, errs.New(errs.EngineFailed, "endpoint %s serves %q but does not answer at %s", in.Name, model, in.HealthURL)
+			}
+		}
+	}
 	if !g.autostart() {
 		return nil, false, errs.New(errs.NotFound, "no ready instance serves %q (autostart is off)", model)
 	}
@@ -337,21 +346,27 @@ func placementNote(in *runtime.Instance) string {
 }
 
 // soleModel names the model a request without one goes to: the only ready instance's, or for a
-// multi-model host the only model it holds.
+// multi-model host or external endpoint the only model it holds.
 func (g *Gateway) soleModel(ctx context.Context, api string) (string, error) {
 	// One model may be served by several instances (replicas): what counts is how many models are ready.
 	names := map[string]bool{}
 	ins, _ := runtime.List()
+	ins = append(ins, g.endpointInstances(ctx)...)
 	for _, in := range ins {
 		if g.instanceStatus(ctx, in) != runtime.StatusReady || !in.HasAPI(api) {
 			continue
 		}
-		if !in.Hosting {
+		switch {
+		case in.External:
+			for _, served := range in.Serves {
+				names[served] = true
+			}
+		case in.Hosting:
+			for _, held := range g.hosted(ctx, in) {
+				names[held] = true
+			}
+		default:
 			names[in.Name] = true
-			continue
-		}
-		for _, held := range g.hosted(ctx, in) {
-			names[held] = true
 		}
 	}
 	if len(names) == 1 {
@@ -362,13 +377,17 @@ func (g *Gateway) soleModel(ctx context.Context, api string) (string, error) {
 	return "", errs.New(errs.Usage, "request has no model, and not exactly one model is ready")
 }
 
-// ready lists ready instances for model and api, rotated round-robin; an error
+// ready lists ready instances (and configured endpoints) for model and api, rotated round-robin; an error
 // means instances exist but none serves api.
 func (g *Gateway) ready(ctx context.Context, model, api string) ([]*runtime.Instance, error) {
 	ins, _ := runtime.List()
+	ins = append(ins, g.endpointInstances(ctx)...)
 	var ok, wrongAPI []*runtime.Instance
 	for _, in := range ins {
-		if model != "" && !in.Hosting && in.Name != model {
+		if model != "" && in.External && !contains(in.Serves, model) {
+			continue
+		}
+		if model != "" && !in.Hosting && !in.External && in.Name != model {
 			continue
 		}
 		if g.instanceStatus(ctx, in) != runtime.StatusReady {
@@ -465,8 +484,8 @@ func (g *Gateway) release(id string) {
 	g.lastUsed[id] = time.Now()
 	if g.active[id] == 0 {
 		delete(g.active, id)
-		g.idle.Broadcast()
 	}
+	g.idle.Broadcast() // waitIdle waits for none in flight, waitSlot (cache routing) for a free slot
 	g.activeMu.Unlock()
 }
 

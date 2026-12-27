@@ -32,6 +32,7 @@ type reloadState struct {
 	lastAt   time.Time
 	failures int64
 	reloads  int64
+	stamps   map[string]fileStamp
 }
 
 type fileStamp struct {
@@ -85,13 +86,50 @@ func (g *Gateway) live() *live {
 	return next
 }
 
+func configStamps() map[string]fileStamp {
+	out := map[string]fileStamp{}
+	for _, f := range []string{config.ConfigPath(), config.ModelsPath(), config.SharedPath()} {
+		if st, err := os.Stat(f); err == nil {
+			out[f] = fileStamp{st.ModTime(), st.Size()}
+		}
+	}
+	return out
+}
+
+func stampsDiffer(a, b map[string]fileStamp) bool {
+	if len(a) != len(b) {
+		return true
+	}
+	for f, s := range b {
+		if a[f] != s {
+			return true
+		}
+	}
+	return false
+}
+
+// reloadIfChanged calls Reload only when config.yaml, models.yaml or shared.yaml changed on disk since the
+// last reload. Keeps hot paths like /v1/models from re-parsing YAML on every request.
+func (g *Gateway) reloadIfChanged() {
+	now := configStamps()
+	g.reload.mu.Lock()
+	same := g.reload.stamps != nil && !stampsDiffer(g.reload.stamps, now)
+	g.reload.mu.Unlock()
+	if same {
+		return
+	}
+	g.Reload()
+}
+
 // Reload re-reads config.yaml and models.yaml now. An invalid file keeps the running configuration;
 // each distinct failure is logged and recorded once.
 func (g *Gateway) Reload() error {
+	stamps := configStamps()
 	before := g.App.Config()
 	err := g.App.Refresh()
 	g.reload.mu.Lock()
 	g.reload.lastAt = time.Now()
+	g.reload.stamps = stamps
 	repeated := err != nil && err.Error() == g.reload.lastErr
 	if err != nil {
 		g.reload.lastErr = err.Error()

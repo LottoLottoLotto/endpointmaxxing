@@ -206,6 +206,7 @@ func (g *Gateway) modelEntries(ctx context.Context, allows func(string) bool, wi
 	active := map[string]int{}           // requests in flight per model
 	sources := map[string]weightSource{} // the files of each model, for emx.weights
 	ins, _ := runtime.List()
+	ins = append(ins, g.endpointInstances(ctx)...)
 	for _, in := range ins {
 		if !in.Alive() {
 			continue
@@ -214,22 +215,33 @@ func (g *Gateway) modelEntries(ctx context.Context, allows func(string) bool, wi
 		busy := g.active[in.ID]
 		g.activeMu.Unlock()
 		names := []string{in.Name}
-		if in.Hosting { // a multi-model host is listed under the models it holds
+		switch {
+		case in.External: // a configured endpoint is listed under the models it serves
+			names = in.Serves
+		case in.Hosting: // a multi-model host is listed under the models it holds
 			names = g.hosted(ctx, in)
 		}
 		for _, n := range names {
 			if !allows(n) {
 				continue
 			}
-			e := entry(n, in.StartedAt.Unix())
+			var created int64
+			if !in.StartedAt.IsZero() { // an endpoint's start is not known
+				created = in.StartedAt.Unix()
+			}
+			e := entry(n, created)
 			status := g.instanceStatus(ctx, in)
 			e.EMX["instances"] = append(e.EMX["instances"].([]map[string]any),
 				map[string]any{"id": in.ID, "engine": in.Engine, "status": status, "apis": in.APIs, "gpus": in.GPUs})
 			addAPIs(e, in.APIs)
 			hw := map[string]any{"kind": "gpu", "loaded": true}
-			if in.Accelerator == spec.AccelTenstorrent {
+			switch {
+			case in.External:
+				hw = map[string]any{"kind": "endpoint", "loaded": true}
+				e.EMX["endpoint"] = in.Name
+			case in.Accelerator == spec.AccelTenstorrent:
 				hw["kind"], hw["chips"] = spec.AccelTenstorrent, in.Devices
-			} else if len(in.GPUs) > 0 {
+			case len(in.GPUs) > 0:
 				hw["gpus"] = in.GPUs
 			}
 			e.EMX["hardware"] = hw
@@ -239,7 +251,7 @@ func (g *Gateway) modelEntries(ctx context.Context, allows func(string) bool, wi
 					sources[n] = weightSource{source: in.Model} // started without registering it
 				}
 			}
-			if status == runtime.StatusReady && !in.Hosting {
+			if status == runtime.StatusReady && !in.Hosting && !in.External {
 				rep := g.instanceReport(ctx, in)
 				e.setContext(rep.context)
 				if rep.images != nil {
@@ -249,7 +261,7 @@ func (g *Gateway) modelEntries(ctx context.Context, allows func(string) bool, wi
 			}
 		}
 	}
-	g.Reload() // see models added since; an invalid config keeps the running one (logged)
+	g.reloadIfChanged() // see models added since; an invalid config keeps the running one (logged)
 	free := g.freeHardware()
 	for _, m := range g.App.RegisteredModels() {
 		if !allows(m.Name) {

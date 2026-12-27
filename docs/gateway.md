@@ -66,7 +66,7 @@ that could be started.
   them with `emx.unavailable`.
 - **Which weights answer.** `emx.weights` fingerprints the model's files the
   way Hugging Face does: the sha256 of each weight file (`.gguf`,
-  `.safetensors`, `.bin`, `.pt`, `.pth`), which Hugging Face publishes as a
+  `.safetensors`, `.bin`, `.pt`, `.pth`, and tt-metal's `.tensorbin`), which Hugging Face publishes as a
   large file's `lfs.oid`, and the git blob SHA-1 of each file under 10 MiB, its
   `oid` for small files. A directory source lists its weights, configs
   (`*.json`), tokenizers, chat templates (`*.jinja`), `*.txt` and `*.model`
@@ -137,6 +137,7 @@ that could be started.
 | `max_body_mb` | 64 | largest request body on inference endpoints, in MiB (1-256); larger bodies get 413 |
 | `max_buffered_mb` | 1024 | request-body memory held by all in-flight requests together, in MiB (at least `max_body_mb`); beyond it the gateway answers 503 with `Retry-After: 1` |
 | `cache_isolation` | false | clients cannot see each other's prompt-cache hits (below) |
+| `cache_routing` | true | among a model's replicas here, a conversation's next turn goes back to the replica holding it in its prompt cache (below) |
 
 ### Prompt-cache isolation
 
@@ -194,6 +195,40 @@ give it back where nothing leaks:
   still recorded per client. `lmx rent host --shared-cache <listing>` does
   that for one rental listing's renters.
 
+### Cache-aware routing
+
+With several replicas of a model on this machine (instances, and
+[endpoints](#endpoints) serving the same model), round-robin would send each
+turn of a conversation to a different replica, which then recomputes the
+whole conversation. With `gateway.cache_routing` (on by default):
+
+- **A conversation's next turn** (a prompt that continues all of one a
+  replica served in the last 30 minutes, at least 1 KiB) goes to that
+  replica: its prefix cache most likely still holds the conversation.
+- **When that replica is busy** (every slot its engine reports in use), the
+  request waits for it, at most the time the other replicas would take to
+  recompute what only it holds (at the model's measured prompt speed; 2 s
+  until the speed is measured; never more than 30 s). If it frees in time it
+  takes the request; otherwise the least loaded other replica does. An engine
+  that reports no slot count is never busy, so nothing waits for it.
+- **A new conversation** goes to the least loaded replica (in-flight requests
+  per slot), and among equally loaded ones to the one holding most of its
+  start (a shared system prompt and tools). New conversations are not all sent
+  to the replica that holds a shared system prompt, which would leave the
+  others idle.
+
+Responses say which happened in `X-Emx-Cache-Route` (`holder`, `waited`,
+`spilled` or `spread`), and `/metrics` counts them in
+`emx_cache_route_total{model,outcome}`. Only fingerprints are kept (hashes
+of 64-byte chunks of the prompt, up to its first 512 KiB, 64 prompts per
+replica, in memory), never prompt text. A restarted replica starts cold. With
+a mesh, the machine is chosen first (by load and speed); its replicas are then
+chosen by cache.
+
+The design follows the cache-aware pool routing of
+[WS Model Proxy](https://github.com/FlyCockpit/ws-model-proxy) by Christopher
+Kapic (FlyCockpit LLC, MIT).
+
 ## Placement
 
 Every launch, whether from the gateway, `run`, `ensure`, `chat` or MCP,
@@ -207,12 +242,28 @@ goes through placement unless you pass `--force`:
      the last 30 days (recorded each time an instance becomes ready);
    - the `weights` rule: file size × factor + overhead.
 
-   `exclusive` engines take whole GPUs, and `none` engines use no NVIDIA
+   `exclusive` engines take whole GPUs, and `none` engines use no GPU
    memory at all (for example Strata built for a Tenstorrent card).
-2. **Choose GPUs.** The free memory per GPU (`nvidia-smi`) minus what
-   instances still loading have reserved. `--tp N` needs N GPUs; `--gpus`
-   pins them. The chosen GPUs are passed as `CUDA_VISIBLE_DEVICES`, with
-   `CUDA_DEVICE_ORDER=PCI_BUS_ID` so the numbers match `nvidia-smi`.
+2. **Choose GPUs.** The free memory per GPU minus what instances still
+   loading have reserved. `--tp N` needs N GPUs; `--gpus` pins them. The
+   chosen GPUs are passed as `CUDA_VISIBLE_DEVICES` (with
+   `CUDA_DEVICE_ORDER=PCI_BUS_ID`) and `HIP_VISIBLE_DEVICES`. What emx reads
+   (`emx doctor` shows it, with how each figure was worked out):
+   - **NVIDIA** cards: `nvidia-smi`; indices are its own.
+   - **AMD** cards: sysfs (`mem_info_vram_*`), numbered in HIP's order (the
+     KFD topology, an integrated GPU counted too). What each instance holds
+     comes from its DRM fdinfo.
+   - **Unified memory**, when there is no discrete card: an NVIDIA GB10
+     (`MemTotal`, in use `MemTotal - MemAvailable`); an AMD APU such as Strix
+     Halo (its VRAM carve-out plus GTT, capped by `ttm.pages_limit` and
+     physical memory; free GTT is at most `MemAvailable`. The default GTT
+     limit is about half of RAM: raise `ttm.pages_limit` and
+     `ttm.page_pool_size` to give the GPU more); Apple silicon
+     (`iogpu.wired_limit_mb`, else macOS's default of 2/3 of memory up to
+     36 GiB and 3/4 above).
+
+   One vendor's GPUs are placed on per machine: NVIDIA when it has NVIDIA
+   cards, else AMD. An integrated GPU beside a discrete one is not used.
 3. **Evict if needed.** If nothing fits, the gateway stops evictable
    instances: idle ones first, then the least recently used, and only as
    many as necessary. It waits for their in-flight requests to finish first.
@@ -228,6 +279,41 @@ Placement modes (`gateway.placement` or `serve --placement`):
 
 `emx run <model> --dry-run` shows the decision, for example
 `placement: GPU 0, 9830 MiB each (0.40 of each GPU)`.
+
+## Endpoints
+
+```sh
+emx detect                                     # what runs on this machine's loopback ports
+emx detect --add                               # route to every server found
+emx endpoint add lab-vllm http://10.0.0.5:8000 --engine vllm --api-key-env LAB_KEY
+emx endpoint list
+emx endpoint rm ollama-11434
+```
+
+An endpoint (`endpoints:` in `config.yaml`) is an OpenAI-compatible server emx
+did not start. The gateway asks its `/v1/models` (at most every 15 s) and
+routes requests for those models to it, lists them in `/v1/models` with
+`emx.endpoint`, meters and records them like any request, and fails over
+between it and instances serving the same model. It never starts, stops,
+evicts or places an endpoint: one is up while its `/v1/models` answers.
+A request for a model only a down endpoint serves gets a 502 naming it.
+With `api_key_env`, the gateway sends the server the key in that
+environment variable.
+
+`emx detect` probes loopback only (127.0.0.1 and ::1, no proxy, no
+redirects, no credentials, short timeouts): the well-known engine ports and,
+on Linux, every port listening on loopback or a wildcard address, at most 64,
+skipping emx's own instances and gateway, and databases. A server is
+identified by its model list's `owned_by` (vLLM, SGLang, llama.cpp), else by
+llama.cpp's `/props`, SGLang's `/get_server_info`, Ollama's `/api/version`,
+LM Studio's `/api/v0/models` or TGI's `/info`. `--add` names each new one
+`<engine>-<port>`. An instance of another emx home is found too; its port
+changes when it restarts, so prefer a mesh for those
+([Mesh](mesh.md)).
+
+Detection and the AMD, APU, GB10 and Apple memory rules above are adapted
+from [WS Model Proxy](https://github.com/FlyCockpit/ws-model-proxy) by
+Christopher Kapic (FlyCockpit LLC), under the MIT License (see `NOTICE`).
 
 ## Model aliases
 

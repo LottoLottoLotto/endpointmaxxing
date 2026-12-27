@@ -89,6 +89,10 @@ type Gateway struct {
 	iso  cacheIsolation
 	// weights fingerprints model files for emx.weights in /v1/models (hashing in the background).
 	weights *weights.Tracker
+	// endpoints caches the model lists of configured endpoints (endpoints.go).
+	endpoints endpointCache
+	// routes remembers what each replica served, for cache-aware routing (cacheroute.go).
+	routes cacheRoutes
 	// sampleErr is the last GPU listing error the sampler logged (only the sampler goroutine uses it).
 	sampleErr string
 
@@ -487,22 +491,42 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mw := &meteredWriter{ResponseWriter: w, start: start, maxBody: logging.BodyMaxBytes, keepBody: keepBodies}
-	// Served here and isolated: what this client's own prompts explain of the engine's prompt cache.
+	// Served here: the prompt's fingerprint, for cache isolation and cache-aware routing.
 	var prompt promptFP
+	routing := lv.cfg.Gateway.CacheRouting && !forwarded
 	if lv.cfg.Gateway.CacheIsolation && !forwarded {
 		body = dropCacheTellOptions(body)
-		if pb := promptBytes(api, body); pb != nil {
+	}
+	if lv.cfg.Gateway.CacheIsolation || routing {
+		if pb := promptBytes(api, body); pb != nil && !forwarded {
 			prompt = fingerprintOf(pb)
-			own, covered := g.iso.ownCached(rec.Model, cacheDomain(p, rec), prompt)
-			// A prefix enough clients sent counts as everyone's own.
-			if t, c := g.iso.sharedPrefix(rec.Model, prompt, lv.cfg.Gateway.CacheShareAfter); c > covered {
-				own, covered = max(own, t), c
-			}
-			mw.iso = &isolatedWrite{own: own, covered: covered, ctx: r.Context()}
 		}
 	}
+	if lv.cfg.Gateway.CacheIsolation && prompt.b != nil {
+		// Isolated: what this client's own prompts explain of the engine's prompt cache.
+		own, covered := g.iso.ownCached(rec.Model, cacheDomain(p, rec), prompt)
+		// A prefix enough clients sent counts as everyone's own.
+		if t, c := g.iso.sharedPrefix(rec.Model, prompt, lv.cfg.Gateway.CacheShareAfter); c > covered {
+			own, covered = max(own, t), c
+		}
+		mw.iso = &isolatedWrite{own: own, covered: covered, ctx: r.Context()}
+	}
+	var reservedID string
+	if routing && prompt.b != nil {
+		var outcome string
+		if cands, outcome, reservedID = g.cacheRoute(r.Context(), rec.Model, cands, prompt.chain); outcome != "" {
+			w.Header().Set("X-Emx-Cache-Route", outcome)
+			g.metrics.cacheRouted(rec.Model, outcome)
+		}
+	}
+	defer func() {
+		if reservedID != "" {
+			g.release(reservedID)
+		}
+	}()
 	var lastErr error
 	var in *runtime.Instance
+	var sent time.Time // when the request left for the engine: queueing and waiting for a replica are not prompt time
 	// Logging runs even when the client aborts mid-stream (ReverseProxy panics with ErrAbortHandler).
 	defer func() {
 		aborted := recover()
@@ -513,20 +537,30 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		if mw.iso != nil && rec.PromptTokens != nil {
 			g.iso.remember(rec.Model, cacheDomain(p, rec), prompt, *rec.PromptTokens)
 			g.iso.seenBy(rec.Model, cacheDomain(p, rec), prompt, lv.cfg.Gateway.CacheShareAfter)
-			if t := mw.ttft(); t != nil {
-				reported := int64(0)
+		}
+		if prompt.b != nil && rec.PromptTokens != nil {
+			// The model's prompt speed: how long isolation holds answers and routing waits for a cache holder.
+			if t := mw.ttft(); t != nil && !sent.IsZero() {
+				reported, own := int64(0), int64(0)
 				if rec.CachedReported != nil {
 					reported = *rec.CachedReported
 				} else if rec.CachedTokens != nil {
 					reported = *rec.CachedTokens
 				}
-				g.iso.learn(rec.Model, len(prompt.b), *rec.PromptTokens, reported, mw.iso.own, *t)
+				if mw.iso != nil {
+					own = mw.iso.own
+				}
+				g.iso.learn(rec.Model, len(prompt.b), *rec.PromptTokens, reported, own, *t-sent.Sub(start))
 			}
+		}
+		if routing && prompt.b != nil && in != nil && lastErr == nil && mw.status < 400 && in.Engine != meshEngine {
+			g.routes.record(routeKey(in), prompt.chain, time.Now())
 		}
 		if aborted != nil {
 			panic(aborted)
 		}
 	}()
+	sent = time.Now()
 	for attempt := 0; attempt < maxAttempts && attempt < len(cands); attempt++ {
 		in = cands[attempt]
 		var call *meshCall
@@ -541,7 +575,11 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 				mw.iso.hold = time.Now().Add(d)
 			}
 		}
-		lastErr = g.forward(mw, r, in, api, body, rec.ID, call)
+		preAcquired := reservedID == in.ID
+		if preAcquired {
+			reservedID = ""
+		}
+		lastErr = g.forward(mw, r, in, api, body, rec.ID, call, preAcquired)
 		if lastErr == nil || mw.status != 0 || r.Context().Err() != nil {
 			break
 		}
@@ -580,8 +618,10 @@ type errPeerFailed struct {
 
 func (e errPeerFailed) Error() string { return fmt.Sprintf("answered %d: %s", e.status, e.msg) }
 
-func (g *Gateway) forward(mw *meteredWriter, r *http.Request, in *runtime.Instance, api string, body []byte, reqID string, call *meshCall) error {
-	g.acquire(in.ID)
+func (g *Gateway) forward(mw *meteredWriter, r *http.Request, in *runtime.Instance, api string, body []byte, reqID string, call *meshCall, preAcquired bool) error {
+	if !preAcquired {
+		g.acquire(in.ID)
+	}
 	defer g.release(in.ID)
 	target, _ := url.Parse(in.BaseURL)
 
@@ -832,6 +872,9 @@ func (w *meteredWriter) WriteHeader(code int) {
 	}
 }
 
+// maxIsolatedPending caps how much of a response cache isolation buffers in memory before streaming through.
+const maxIsolatedPending = 32 << 20
+
 func (w *meteredWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
@@ -845,16 +888,26 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 	w.m.Write(p) // the engine's bytes, as they are: usage is metered from them
 	out := p
 	if iw := w.iso; iw != nil && w.status < 400 {
-		iw.pending = append(iw.pending, p...)
-		if !iw.sse { // a JSON answer is rewritten whole, when it ends (flushIsolated)
-			return len(p), nil
+		if len(iw.pending)+len(p) <= maxIsolatedPending {
+			iw.pending = append(iw.pending, p...)
+			if !iw.sse { // a JSON answer is rewritten whole, when it ends (flushIsolated)
+				return len(p), nil
+			}
+			i := bytes.LastIndexByte(iw.pending, '\n')
+			if i < 0 {
+				return len(p), nil
+			}
+			out = isolateResponse(iw.pending[:i+1], iw.own, true)
+			iw.pending = append(iw.pending[:0], iw.pending[i+1:]...)
+		} else {
+			if len(iw.pending) > 0 {
+				if err := w.send(isolateResponse(iw.pending, iw.own, iw.sse)); err != nil {
+					return 0, err
+				}
+				iw.pending = nil
+			}
+			out = capCachedCounts(p, iw.own)
 		}
-		i := bytes.LastIndexByte(iw.pending, '\n')
-		if i < 0 {
-			return len(p), nil
-		}
-		out = isolateResponse(iw.pending[:i+1], iw.own, true)
-		iw.pending = append(iw.pending[:0], iw.pending[i+1:]...)
 	}
 	if err := w.send(out); err != nil {
 		return 0, err

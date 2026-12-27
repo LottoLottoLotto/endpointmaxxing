@@ -64,6 +64,10 @@ type Instance struct {
 	// Cleanup runs after the instance stops or dies; ResetOnKill resets its chips after a forced stop or crash.
 	Cleanup     [][]string `json:"cleanup,omitempty"`
 	ResetOnKill bool       `json:"reset_on_kill,omitempty"`
+	// External marks the stand-in for a configured endpoint (config.Endpoint): a server emx did not start, so
+	// it is never stopped, evicted or placed, counts as up while its health URL answers, and serves Serves.
+	External bool     `json:"external,omitempty"`
+	Serves   []string `json:"serves,omitempty"`
 
 	StopSignal  string        `json:"stop_signal,omitempty"`
 	StopTimeout time.Duration `json:"stop_timeout"`
@@ -283,12 +287,19 @@ func Find(ref string) (*Instance, error) {
 	return nil, errs.New(errs.Conflict, "%q is served by several instances (%s); give the id", ref, strings.Join(ids, ", "))
 }
 
-// Alive reports whether the instance's process still runs.
+// Alive reports whether the instance's process still runs (an endpoint's is not emx's to watch: always).
 func (in *Instance) Alive() bool {
+	if in.External {
+		return true
+	}
 	return in.PID > 0 && in.StartTick != 0 && proc.Start(in.PID) == in.StartTick
 }
 
-var probeClient = &http.Client{Timeout: 3 * time.Second}
+var probeClient = &http.Client{
+	Timeout:       3 * time.Second,
+	Transport:     &http.Transport{Proxy: nil}, // instances are local; never send probes or API keys through HTTP_PROXY
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // Healthy probes the health endpoint once.
 func (in *Instance) Healthy(ctx context.Context) bool {

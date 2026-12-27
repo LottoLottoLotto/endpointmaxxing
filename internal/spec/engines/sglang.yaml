@@ -48,7 +48,7 @@ health:
 flags:
   ctx: [--context-length, "{value}"]
   gpus:
-    env: {CUDA_VISIBLE_DEVICES: "{value}", CUDA_DEVICE_ORDER: PCI_BUS_ID}
+    env: {CUDA_VISIBLE_DEVICES: "{value}", CUDA_DEVICE_ORDER: PCI_BUS_ID, HIP_VISIBLE_DEVICES: "{value}"}
   tp: [--tp-size, "{value}"]
   parallel: [--max-running-requests, "{value}"]
   mem_fraction: [--mem-fraction-static, "{value}"]

@@ -1,6 +1,14 @@
-// Package gpu reads NVIDIA GPU state through nvidia-smi (absent tool = no GPUs).
-// Indices are nvidia-smi's (PCI bus order); launches set CUDA_DEVICE_ORDER=PCI_BUS_ID
-// so CUDA_VISIBLE_DEVICES means the same numbers.
+// Package gpu reads the accelerators placement can put models on: NVIDIA GPUs through nvidia-smi, AMD
+// GPUs through sysfs, and the unified memory pool of an NVIDIA GB10, an AMD APU or Apple silicon.
+//
+// One vendor is listed per machine, so indices mean one thing: NVIDIA's are nvidia-smi's (PCI bus order;
+// launches set CUDA_DEVICE_ORDER=PCI_BUS_ID so CUDA_VISIBLE_DEVICES means the same numbers), AMD's are
+// HIP's (KFD topology order, which HIP_VISIBLE_DEVICES uses). Discrete GPUs win over a unified pool: an
+// integrated GPU beside a discrete one is not where models go.
+//
+// The AMD, APU, GB10 and Apple memory rules are adapted from WS Model Proxy's node hardware detection
+// (https://github.com/FlyCockpit/ws-model-proxy, apps/cli/src/host/hardware.rs; MIT, Copyright (c) 2026
+// FlyCockpit LLC, by Christopher Kapic). See NOTICE.
 package gpu
 
 import (
@@ -9,6 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+)
+
+// Vendors.
+const (
+	VendorNVIDIA = "nvidia"
+	VendorAMD    = "amd"
+	VendorApple  = "apple"
 )
 
 // GPU is one device reading.
@@ -20,6 +35,14 @@ type GPU struct {
 	MemTotalMiB int64   `json:"memory_total_mib"`
 	UtilPct     int64   `json:"utilization_pct"`
 	PowerW      float64 `json:"power_w"`
+	Vendor      string  `json:"vendor"`
+	// Unified is a GPU that shares system memory (GB10, an AMD APU, Apple silicon): MemTotalMiB is the
+	// memory it can address and MemUsedMiB counts what other programs hold of it too.
+	Unified bool `json:"unified,omitempty"`
+	// Notes say how the memory figures were derived (unified pools, caps that limit them).
+	Notes []string `json:"notes,omitempty"`
+
+	pciSlot string // AMD: the PCI address, which matches drm-pdev in /proc/<pid>/fdinfo
 }
 
 // FreeMiB is total minus used.
@@ -40,7 +63,7 @@ func query(args ...string) ([][]string, error) {
 	}
 	var rows [][]string
 	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.TrimSpace(l) == "" {
+		if l == "" {
 			continue
 		}
 		f := strings.Split(l, ",")
@@ -57,8 +80,19 @@ func i64(s string) int64 {
 	return n
 }
 
-// List reads every GPU; nil without nvidia-smi.
+// List reads the GPUs placement may use; nil when there are none. An nvidia-smi failure is returned only
+// when nothing else was found (a machine with the tool but no working driver may still have AMD GPUs).
 func List() ([]GPU, error) {
+	s := gather()
+	gs := assemble(s)
+	if len(gs) == 0 && s.nvidiaErr != nil {
+		return nil, s.nvidiaErr
+	}
+	return gs, nil
+}
+
+// nvidiaRows reads nvidia-smi; nil without the tool.
+func nvidiaRows() ([]nvidiaRow, error) {
 	if !Available() {
 		return nil, nil
 	}
@@ -66,55 +100,21 @@ func List() ([]GPU, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []GPU
+	var out []nvidiaRow
 	for _, f := range rows {
 		if len(f) != 7 {
 			continue
 		}
-		p, _ := strconv.ParseFloat(f[6], 64) // "[N/A]" on some boards
-		out = append(out, GPU{Index: int(i64(f[0])), UUID: f[1], Name: f[2], MemUsedMiB: i64(f[3]),
-			MemTotalMiB: i64(f[4]), UtilPct: i64(f[5]), PowerW: p})
+		out = append(out, parseNvidiaRow(f))
 	}
 	return out, nil
 }
 
-// Usage is GPU memory held by processes: pid -> GPU index -> MiB.
-type Usage map[int]map[int]int64
-
-// Of sums the memory of pids per GPU.
-func (u Usage) Of(pids []int) map[int]int64 {
-	out := map[int]int64{}
-	for _, p := range pids {
-		for g, m := range u[p] {
-			out[g] += m
-		}
-	}
-	return out
-}
-
-// ProcessUsage reads per-process GPU memory; gpus maps UUIDs to indices (from List).
-func ProcessUsage(gpus []GPU) (Usage, error) {
-	if !Available() {
-		return nil, nil
-	}
-	rows, err := query("--query-compute-apps=pid,gpu_uuid,used_memory")
-	if err != nil {
-		return nil, err
-	}
-	idx := map[string]int{}
-	for _, g := range gpus {
-		idx[g.UUID] = g.Index
-	}
-	out := Usage{}
-	for _, f := range rows {
-		if len(f) != 3 {
-			continue
-		}
-		pid := int(i64(f[0]))
-		if out[pid] == nil {
-			out[pid] = map[int]int64{}
-		}
-		out[pid][idx[f[1]]] += i64(f[2])
-	}
-	return out, nil
+// parseNvidiaRow reads one nvidia-smi row. A memory total of exactly "[N/A]" marks a GPU without
+// dedicated memory (GB10, Thor); an error text on a discrete card does not.
+func parseNvidiaRow(f []string) nvidiaRow {
+	p, _ := strconv.ParseFloat(f[6], 64) // "[N/A]" on some boards
+	return nvidiaRow{GPU: GPU{Index: int(i64(f[0])), UUID: f[1], Name: f[2], MemUsedMiB: i64(f[3]),
+		MemTotalMiB: i64(f[4]), UtilPct: i64(f[5]), PowerW: p, Vendor: VendorNVIDIA},
+		totalNA: f[4] == "[N/A]"}
 }

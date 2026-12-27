@@ -181,8 +181,8 @@ func (a *App) peak(model, engine string) int64 {
 	return p
 }
 
-// place decides devices for t and evicts when allowed: NVIDIA GPUs by memory (it sets
-// the gpus flag on o), Tenstorrent chips as whole devices (it sets o.devices).
+// place decides devices for t and evicts when allowed: GPUs by memory (NVIDIA or AMD cards, or a unified
+// pool; it sets the gpus flag on o), Tenstorrent chips as whole devices (it sets o.devices).
 func (a *App) place(t *Target, o *LaunchOpts) (*placed, error) {
 	engineID, err := a.EngineFor(t, o.Engine)
 	if err != nil {
@@ -205,7 +205,7 @@ func (a *App) place(t *Target, o *LaunchOpts) (*placed, error) {
 	}
 	gpus, err := gpu.List()
 	if err != nil || len(gpus) == 0 {
-		return nil, nil // no NVIDIA GPUs visible: nothing to place
+		return nil, nil // no GPUs visible: nothing to place
 	}
 	flags := map[string]string{}
 	for k, v := range t.Model.Flags {

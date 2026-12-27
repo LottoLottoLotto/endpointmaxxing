@@ -1,12 +1,13 @@
-// Package settings changes the gateway's settings: API keys, teams, prices, model aliases and the model
-// registry. The CLI (and through it MCP) and the management API both call it, so every caller gets the same
-// validation and the same admin-trail text; callers record the trail with their own actor.
+// Package settings changes the gateway's settings: API keys, teams, prices, model aliases, endpoints and the
+// model registry. The CLI (and through it MCP) and the management API both call it, so every caller gets the
+// same validation and the same admin-trail text; callers record the trail with their own actor.
 package settings
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -419,6 +420,50 @@ func RemoveAlias(alias string) (Result, error) {
 		return Result{}, errs.New(errs.NotFound, "no alias %q", alias)
 	}
 	return Result{Detail: "alias rm " + alias}, nil
+}
+
+// ---- endpoints ----
+
+// PutEndpoints adds endpoints, replacing those of the same name. Endpoints are this machine's own (a mesh
+// follower keeps its own).
+func PutEndpoints(eps ...config.Endpoint) (Result, error) {
+	var res Result
+	names := make([]string, len(eps))
+	for i := range eps {
+		eps[i].URL = config.NormalizeEndpointURL(eps[i].URL)
+		names[i] = eps[i].Name
+	}
+	if _, err := config.Update(func(c *config.Config) error {
+		for _, ep := range eps {
+			if i := slices.IndexFunc(c.Endpoints, func(x config.Endpoint) bool { return x.Name == ep.Name }); i >= 0 {
+				c.Endpoints[i] = ep
+				continue
+			}
+			c.Endpoints = append(c.Endpoints, ep)
+		}
+		return nil
+	}); err != nil {
+		return res, errs.Wrap(errs.Usage, err)
+	}
+	res.Detail = "endpoint set " + strings.Join(names, ", ")
+	return res, nil
+}
+
+// RemoveEndpoint removes an endpoint; the gateway stops routing to it on its next reload.
+func RemoveEndpoint(name string) (Result, error) {
+	found := false
+	if _, err := config.Update(func(c *config.Config) error {
+		n := len(c.Endpoints)
+		c.Endpoints = slices.DeleteFunc(c.Endpoints, func(x config.Endpoint) bool { return x.Name == name })
+		found = len(c.Endpoints) < n
+		return nil
+	}); err != nil {
+		return Result{}, err
+	}
+	if !found {
+		return Result{}, errs.New(errs.NotFound, "no endpoint %q", name)
+	}
+	return Result{Detail: "endpoint rm " + name}, nil
 }
 
 // ---- models ----

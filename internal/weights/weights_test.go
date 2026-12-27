@@ -100,6 +100,31 @@ func TestIDIsContentNotNames(t *testing.T) {
 	}
 }
 
+// TT-native releases keep converted weights in tt-metal `.tensorbin` files next to `.safetensors`: they
+// are weights too, so serving other converted tensors changes the id.
+func TestTensorbinFilesAreWeights(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	write(t, filepath.Join(a, "checkpoint", "model.safetensors"), "checkpoint")
+	write(t, filepath.Join(a, "native", "tensors", "L0.moe.down.bfp4.tensorbin"), "experts v1")
+	b := filepath.Join(dir, "b")
+	write(t, filepath.Join(b, "checkpoint", "model.safetensors"), "checkpoint")
+	write(t, filepath.Join(b, "native", "tensors", "L0.moe.down.bfp4.tensorbin"), "experts v2")
+
+	tr := New("")
+	ra, rb := ready(t, tr, a), ready(t, tr, b)
+	var paths []string
+	for _, f := range ra.Files {
+		paths = append(paths, fmt.Sprintf("%s:%v", f.Path, f.Weight))
+	}
+	if got := strings.Join(paths, " "); got != "checkpoint/model.safetensors:true native/tensors/L0.moe.down.bfp4.tensorbin:true" {
+		t.Errorf("files: %s", got)
+	}
+	if ra.ID == rb.ID {
+		t.Errorf("different .tensorbin contents, same id %s", ra.ID)
+	}
+}
+
 // File hashes are remembered on disk by path, size and modification time: another tracker (a restart)
 // does not hash them again, and hashes a file again once it changed.
 func TestCacheSkipsUnchangedFiles(t *testing.T) {

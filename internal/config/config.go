@@ -47,6 +47,8 @@ type Config struct {
 	Aliases map[string]string `yaml:"aliases,omitempty" json:"aliases,omitempty"`
 	// Mesh joins gateways on several machines into one endpoint.
 	Mesh Mesh `yaml:"mesh,omitempty" json:"mesh,omitempty"`
+	// Endpoints are OpenAI-compatible servers emx did not start, routed to as they are (emx detect --add).
+	Endpoints []Endpoint `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 }
 
 // Tenstorrent configures how emx shares Tenstorrent chips with other jobs.
@@ -121,6 +123,9 @@ type Gateway struct {
 	// CacheShareAfter lets a prompt prefix count as everyone's cache once this many different clients sent
 	// it (a common system prompt): a hit on it then says only that several clients use it. 0 never shares.
 	CacheShareAfter int `yaml:"cache_share_after" json:"cache_share_after"`
+	// CacheRouting sends a request, among a model's replicas here, to the one most likely to hold its prompt's
+	// start in its prefix cache, waiting briefly for it when it is busy; others go to the least loaded replica.
+	CacheRouting bool `yaml:"cache_routing" json:"cache_routing"`
 	// MaxBodyMB bounds one inference request body in MiB (1-256); larger bodies are refused with 413.
 	MaxBodyMB int `yaml:"max_body_mb" json:"max_body_mb"`
 	// MaxBufferedMB bounds the request bodies held in memory by all in-flight requests together, in MiB;
@@ -191,7 +196,7 @@ func Default() *Config {
 			EvictOwners: []string{"gateway"}, RestartCrashed: true, HealthInterval: spec.Duration(15 * time.Second),
 			MaxQueue: 64, QueueTimeout: spec.Duration(5 * time.Minute),
 			UpstreamHeaderTimeout: spec.Duration(10 * time.Minute), UpstreamIdleTimeout: spec.Duration(5 * time.Minute),
-			StreamUsage: true, MaxBodyMB: 64, MaxBufferedMB: 1024, CacheShareAfter: 5,
+			StreamUsage: true, MaxBodyMB: 64, MaxBufferedMB: 1024, CacheShareAfter: 5, CacheRouting: true,
 			Swap: Swap{MinResidency: spec.Duration(30 * time.Second), MaxResidency: spec.Duration(10 * time.Minute),
 				WaitTimeout: spec.Duration(15 * time.Minute)}},
 		Tenstorrent: Tenstorrent{Lock: "/var/tmp/tenstorrent/chip-{n}.lock", TTSmi: "tt-smi"},
@@ -292,7 +297,8 @@ func (c *Config) validate() error {
 		return fmt.Errorf("%s: gateway.max_output_tokens must be >= 0", ConfigPath())
 	}
 	for _, check := range []func() error{c.Gateway.TLS.Validate, c.Pricing.validate, func() error { return validateTeams(c.Teams) },
-		c.Alerts.validate, func() error { return validateAliases(c.Aliases) }, c.Mesh.validate} {
+		c.Alerts.validate, func() error { return validateAliases(c.Aliases) }, c.Mesh.validate,
+		func() error { return validateEndpoints(c.Endpoints) }} {
 		if err := check(); err != nil {
 			return fmt.Errorf("%s: %w", ConfigPath(), err)
 		}

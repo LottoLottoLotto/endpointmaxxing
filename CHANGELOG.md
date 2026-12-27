@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GPU placement on AMD and Apple hardware: discrete AMD GPUs from sysfs (in
+  HIP's order, passed as `HIP_VISIBLE_DEVICES` to vLLM, SGLang and llama.cpp),
+  the unified pool of an AMD APU (Strix Halo and others: VRAM carve-out plus
+  GTT, capped by `ttm.pages_limit`), of an NVIDIA GB10 (whose `nvidia-smi`
+  reports no memory total, so placement saw 0 MiB before) and of Apple
+  silicon (the GPU's wired limit). Per-process AMD memory comes from DRM
+  fdinfo, so eviction knows what each instance holds. `emx doctor` shows the
+  vendor and how each pool was worked out. Adapted from
+  [WS Model Proxy](https://github.com/FlyCockpit/ws-model-proxy) by
+  Christopher Kapic (FlyCockpit LLC), MIT; see `NOTICE`.
+- `emx detect` finds OpenAI-compatible servers already running on this
+  machine's loopback ports (vLLM, SGLang, llama.cpp, Ollama, LM Studio, TGI)
+  and `emx detect --add` adds them as **endpoints**: the gateway lists their
+  models in `/v1/models` and routes requests for them there, and never
+  starts, stops or evicts them. `emx endpoint add|list|rm` manages endpoints
+  by hand, including ones on other machines (`endpoints:` in `config.yaml`).
+  Detection adapted from
+  [WS Model Proxy](https://github.com/FlyCockpit/ws-model-proxy) by
+  Christopher Kapic (FlyCockpit LLC), MIT; see `NOTICE`.
+- Cache-aware routing between a model's replicas (`gateway.cache_routing`,
+  on by default): a conversation's next turn goes back to the replica whose
+  prefix cache holds it, instead of round-robin; when that replica is busy
+  the request waits for it up to the time recomputing the conversation
+  elsewhere would take (at the measured prompt speed, at most 30 s), then
+  goes to the least loaded replica. New conversations go to the least loaded
+  replica. Responses say what happened in `X-Emx-Cache-Route`, and
+  `emx_cache_route_total` counts it. Design follows
+  [WS Model Proxy](https://github.com/FlyCockpit/ws-model-proxy) by
+  Christopher Kapic (FlyCockpit LLC); see `NOTICE`.
+
+### Changed
+
+- The model's prompt speed (used by cache isolation to hold answers back, and
+  now by cache routing) is measured from when the request is sent to the
+  engine, not from when it arrived, so time spent queued no longer makes the
+  engine look slower.
+- `emx.weights` counts tt-metal `.tensorbin` files as weight files, so the
+  fingerprint of a TT-native release covers its converted tensors and a
+  LocalMaxxing listing serving one can be verified with them. A model directory
+  holding `.tensorbin` files reports a new weights id: run `lmx rent publish`
+  again for listings that serve one.
+
+### Fixed
+
+- Configured endpoints that stop answering back off for another TTL and
+  deduplicate concurrent `/v1/models` refreshes instead of stalling every
+  request; `soleModel` also includes configured endpoints.
+- Local health probes (`probeClient`) and endpoint model probes no longer use
+  `HTTP_PROXY` or follow redirects.
+- Cache-aware routing atomically reserves the freed slot in `waitSlot`,
+  `cache_isolation` bounds buffered response memory at 32 MiB, `/v1/models`
+  only reloads config when files changed on disk, and `TokensPerDay`
+  rejections no longer consume RPM slots.
+
 ## [0.3.6] - 2026-11-28
 
 ### Added

@@ -12,9 +12,10 @@ prompt policy and an audit trail.
 It is part of [LocalMaxxing](https://localmaxxing.com): `emx` serves models,
 [`lmx`](https://github.com/LottoLottoLotto/localmaxxing-cli) measures them.
 
-It is for people and teams who run models on their own hardware (NVIDIA GPUs,
-Tenstorrent cards) and want one stable endpoint for clients and agents,
-instead of one launch script and one port per engine.
+It is for people and teams who run models on their own hardware (NVIDIA and
+AMD GPUs, AMD APUs, Apple silicon, Tenstorrent cards) and want one stable
+endpoint for clients and agents, instead of one launch script and one port
+per engine.
 
 ## Platforms
 
@@ -117,12 +118,17 @@ emx usage --by model --since 7d
   client can use any of them, and each request is served by a machine that
   has the model, started there if needed. One machine holds the keys
   ([Mesh](docs/mesh.md)).
-- **GPU placement.** Before each start, emx checks free GPU memory,
-  picks a GPU, and evicts the least recently used models if needed, so
-  several models share the hardware without crashing for lack of memory
+- **GPU placement.** Before each start, emx checks free GPU memory (NVIDIA
+  and AMD GPUs, and the unified memory of a GB10, an AMD APU or Apple
+  silicon), picks a GPU, and evicts the least recently used models if needed,
+  so several models share the hardware without crashing for lack of memory
   ([Placement](docs/gateway.md#placement)). Tenstorrent chips are assigned
   whole and swapped between models
   ([Tenstorrent](docs/engines.md#tenstorrent)).
+- **Servers you already run.** `emx detect --add` finds vLLM, SGLang,
+  llama.cpp, Ollama, LM Studio and TGI servers running on the machine and
+  routes their models through the gateway, without managing them
+  ([Endpoints](docs/gateway.md#endpoints)).
 - **Production gateway.** Per-model concurrency limits with queueing,
   failover between replicas, upstream timeouts, health checks, automatic
   restart after crashes or hangs, per-client API keys with quotas, and

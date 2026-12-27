@@ -375,10 +375,11 @@ func cacheOrigin(abs string) *Origin {
 	return &Origin{Repo: m[1] + "/" + m[2], Revision: m[3]}
 }
 
-// weightExt reports whether name is a weight file.
+// weightExt reports whether name is a weight file. `.tensorbin` is tt-metal's serialized tensor: TT-native
+// releases ship their converted weights in it.
 func weightExt(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".gguf", ".safetensors", ".bin", ".pt", ".pth":
+	case ".gguf", ".safetensors", ".bin", ".pt", ".pth", ".tensorbin":
 		return true
 	}
 	return false

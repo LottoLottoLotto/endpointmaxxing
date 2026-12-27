@@ -755,10 +755,17 @@ func cmdDoctor() *command {
 					case gerr != nil:
 						fmt.Fprintf(w, "GPUs: nvidia-smi failed: %v\n", gerr)
 					case len(gs) == 0:
-						fmt.Fprintln(w, "GPUs: none found (nvidia-smi absent)")
+						fmt.Fprintln(w, "GPUs: none found (no nvidia-smi, amdgpu device or Apple silicon)")
 					default:
 						for _, g := range gs {
-							fmt.Fprintf(w, "GPU %d: %s, %d/%d MiB used\n", g.Index, g.Name, g.MemUsedMiB, g.MemTotalMiB)
+							kind := g.Vendor
+							if g.Unified {
+								kind += ", unified memory"
+							}
+							fmt.Fprintf(w, "GPU %d: %s (%s), %d/%d MiB used\n", g.Index, g.Name, kind, g.MemUsedMiB, g.MemTotalMiB)
+							for _, n := range g.Notes {
+								fmt.Fprintf(w, "  %s\n", n)
+							}
 						}
 					}
 					for _, c := range chips {

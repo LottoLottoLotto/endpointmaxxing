@@ -363,13 +363,15 @@ func (a *authState) admit(p *principal) (quota, time.Duration, error) {
 	elsewhere := a.peerUse().keysDay[k.Name]
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	var recent []time.Time
+	var now time.Time
 	if k.RPM > 0 {
 		if a.minute == nil {
 			a.minute = map[string][]time.Time{}
 		}
-		now := time.Now()
+		now = time.Now()
 		cut := now.Add(-time.Minute)
-		recent := a.minute[k.Name][:0]
+		recent = a.minute[k.Name][:0]
 		for _, t := range a.minute[k.Name] {
 			if t.After(cut) {
 				recent = append(recent, t)
@@ -381,9 +383,6 @@ func (a *authState) admit(p *principal) (quota, time.Duration, error) {
 			wait := recent[0].Add(time.Minute).Sub(now) // the oldest request in the window leaves it
 			return q, wait, errs.Wrap(errs.Capacity, fmt.Errorf("key %s: %d requests per minute: %w", k.Name, k.RPM, errQuota))
 		}
-		recent = append(recent, now)
-		a.minute[k.Name] = recent
-		q.rpmRemaining, q.rpmReset = k.RPM-len(recent), recent[0].Add(time.Minute).Sub(now)
 	}
 	if k.TokensPerDay > 0 {
 		if a.tokens == nil {
@@ -403,8 +402,20 @@ func (a *authState) admit(p *principal) (quota, time.Duration, error) {
 		used := u.used + elsewhere
 		q.tighter(k.TokensPerDay, used, untilNextDay())
 		if used >= k.TokensPerDay {
+			if k.RPM > 0 {
+				a.minute[k.Name] = recent
+				q.rpmRemaining = k.RPM - len(recent)
+				if len(recent) > 0 {
+					q.rpmReset = recent[0].Add(time.Minute).Sub(now)
+				}
+			}
 			return q, untilNextDay(), errs.Wrap(errs.Capacity, fmt.Errorf("key %s: %d of %d tokens used today: %w", k.Name, used, k.TokensPerDay, errQuota))
 		}
+	}
+	if k.RPM > 0 {
+		recent = append(recent, now)
+		a.minute[k.Name] = recent
+		q.rpmRemaining, q.rpmReset = k.RPM-len(recent), recent[0].Add(time.Minute).Sub(now)
 	}
 	return q, 0, nil
 }

@@ -38,7 +38,7 @@ context:
 flags:
   ctx: [--max-model-len, "{value}"]
   gpus:
-    env: {CUDA_VISIBLE_DEVICES: "{value}", CUDA_DEVICE_ORDER: PCI_BUS_ID}
+    env: {CUDA_VISIBLE_DEVICES: "{value}", CUDA_DEVICE_ORDER: PCI_BUS_ID, HIP_VISIBLE_DEVICES: "{value}"}
   tp: [--tensor-parallel-size, "{value}"]
   parallel: [--max-num-seqs, "{value}"]
   mem_fraction: [--gpu-memory-utilization, "{value}"]
