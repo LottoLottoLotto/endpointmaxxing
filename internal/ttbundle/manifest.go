@@ -140,11 +140,11 @@ type rawKernelManifest struct {
 	AuxiliaryWeights []struct {
 		RepoID string `json:"repo_id"`
 	} `json:"auxiliary_weights"`
-	Mesh struct {
+	Mesh *struct {
 		Devices  int    `json:"devices"`
 		Topology string `json:"topology"`
 	} `json:"mesh"`
-	Resources struct {
+	Resources *struct {
 		MaxModelLen        int `json:"max_model_len"`
 		TTAdditionalConfig struct {
 			WeightProfiles map[string]struct {
@@ -154,7 +154,12 @@ type rawKernelManifest struct {
 		} `json:"tt_additional_config"`
 	} `json:"resources"`
 	Container *struct {
-		Image string `json:"image"`
+		Image json.RawMessage `json:"image"`
+		Serve *struct {
+			MeshDevice string            `json:"mesh_device"`
+			Args       []string          `json:"args"`
+			Env        map[string]string `json:"env"`
+		} `json:"serve"`
 	} `json:"container"`
 	TTBaremetal *struct {
 		MinKMD     string           `json:"min_kmd"`
@@ -177,8 +182,16 @@ func parseKernelManifest(data []byte, path string) (*Manifest, error) {
 		return nil, fmt.Errorf("%s: unsupported tt_kernel_manifest schema_version %q (want 5, 5.1, or 6)", path, km.SchemaVersion)
 	}
 	devices := km.DeviceCount
-	if devices <= 0 {
-		devices = km.Mesh.Devices
+	topo := ""
+	if km.Mesh != nil {
+		if devices <= 0 {
+			devices = km.Mesh.Devices
+		}
+		topo = km.Mesh.Topology
+	}
+	maxModelLen := 0
+	if km.Resources != nil {
+		maxModelLen = km.Resources.MaxModelLen
 	}
 	kind := "ttnn-v6"
 	switch {
@@ -193,23 +206,37 @@ func parseKernelManifest(data []byte, path string) (*Manifest, error) {
 			aux = append(aux, a.RepoID)
 		}
 	}
+	envCopy := map[string]string{}
+	for k, v := range km.Env {
+		envCopy[k] = v
+	}
 	m := &Manifest{
 		Spec:        "tt-kernel-manifest/v" + km.SchemaVersion,
 		Name:        km.Name,
 		Kind:        kind,
 		Arch:        km.Arch,
 		Devices:     devices,
-		Topology:    km.Mesh.Topology,
-		MaxModelLen: km.Resources.MaxModelLen,
+		Topology:    topo,
+		MaxModelLen: maxModelLen,
 		Weights: WeightsSpec{
 			RepoID:    km.Weights.RepoID,
 			Revision:  km.Weights.Revision,
 			Auxiliary: aux,
 		},
-		Env: km.Env,
+		Env: envCopy,
 	}
-	if km.Container != nil && km.Container.Image != "" {
-		m.Runtime.Image = km.Container.Image
+	if km.Container != nil {
+		if img := parseContainerImage(km.Container.Image); img != "" {
+			m.Runtime.Image = img
+		}
+		if km.Container.Serve != nil {
+			if m.Topology == "" && km.Container.Serve.MeshDevice != "" {
+				m.Topology = km.Container.Serve.MeshDevice
+			}
+			for k, v := range km.Container.Serve.Env {
+				m.Env[k] = v
+			}
+		}
 	}
 	if km.TTBaremetal != nil {
 		m.MinKMD = km.TTBaremetal.MinKMD
@@ -219,7 +246,7 @@ func parseKernelManifest(data []byte, path string) (*Manifest, error) {
 		m.Prepare = km.TTBaremetal.Prepare
 		m.Serve = km.TTBaremetal.Serve
 	}
-	if len(km.Resources.TTAdditionalConfig.WeightProfiles) > 0 {
+	if km.Resources != nil && len(km.Resources.TTAdditionalConfig.WeightProfiles) > 0 {
 		m.Profiles = map[string]ProfileSpec{}
 		for k, wp := range km.Resources.TTAdditionalConfig.WeightProfiles {
 			name := k
@@ -241,6 +268,27 @@ func parseKernelManifest(data []byte, path string) (*Manifest, error) {
 		}
 	}
 	return m, nil
+}
+
+func parseContainerImage(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil && s != "" {
+		return s
+	}
+	var obj struct {
+		Tag        string `json:"tag"`
+		Repository string `json:"repository"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj.Tag != "" {
+			return obj.Tag
+		}
+		return obj.Repository
+	}
+	return ""
 }
 
 func normalizeManifest(m *Manifest) {

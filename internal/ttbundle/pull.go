@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/model"
@@ -238,12 +240,18 @@ func downloadHFBundle(ctx context.Context, repo, rev, dst string, prog func(stri
 	if err != nil {
 		return 0, err
 	}
-	count := 0
+	type dlJob struct {
+		path     string
+		target   string
+		url      string
+		wantHash string
+		mode     os.FileMode
+	}
+	var jobs []dlJob
 	for _, e := range entries {
 		if e.Type != "file" || e.Path == "" || strings.HasPrefix(e.Path, ".git") {
 			continue
 		}
-		// Validate path stays strictly inside dst.
 		target, err := model.ValidateBundleRelativePath(dst, e.Path)
 		if err != nil {
 			continue
@@ -252,9 +260,8 @@ func downloadHFBundle(ctx context.Context, repo, rev, dst string, prog func(stri
 		if e.LFS != nil && e.LFS.Size > 0 {
 			size = e.LFS.Size
 		}
-		lower := strings.ToLower(e.Path)
-		if size > MaxBundleFileBytes && (strings.HasSuffix(lower, ".safetensors") || strings.HasSuffix(lower, ".gguf") || strings.HasSuffix(lower, ".bin") || strings.HasSuffix(lower, ".pt")) {
-			prog("skipping large weight blob %s (%.1f MiB; fetched on demand)", e.Path, float64(size)/(1<<20))
+		if size > MaxBundleFileBytes {
+			prog("skipping large blob %s (%.1f MiB; fetched on demand)", e.Path, float64(size)/(1<<20))
 			continue
 		}
 		fileURL := fmt.Sprintf("%s/%s/resolve/%s/%s", strings.TrimRight(HFBaseURL, "/"), repo, url.PathEscape(rev), escapePathSegments(e.Path))
@@ -262,16 +269,48 @@ func downloadHFBundle(ctx context.Context, repo, rev, dst string, prog func(stri
 		if e.LFS != nil && len(e.LFS.OID) == 64 {
 			wantHash = e.LFS.OID
 		}
+		lower := strings.ToLower(e.Path)
 		mode := os.FileMode(0o644)
-		if strings.HasSuffix(lower, ".sh") || strings.HasPrefix(e.Path, "bin/") {
+		if strings.HasSuffix(lower, ".sh") || strings.HasPrefix(e.Path, "bin/") || strings.HasPrefix(e.Path, "runtime/") || strings.Contains(lower, ".so") {
 			mode = 0o755
 		}
-		if err := downloadFile(ctx, client, token, fileURL, target, wantHash, mode); err != nil {
-			return count, fmt.Errorf("download %s: %w", e.Path, err)
-		}
-		count++
+		jobs = append(jobs, dlJob{path: e.Path, target: target, url: fileURL, wantHash: wantHash, mode: mode})
 	}
-	return count, nil
+
+	const workers = 6
+	ch := make(chan dlJob, len(jobs))
+	for _, j := range jobs {
+		ch <- j
+	}
+	close(ch)
+
+	dlCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var count atomic.Int64
+	var firstErr error
+	var errOnce sync.Once
+	var wg sync.WaitGroup
+	for w := 0; w < min(workers, max(1, len(jobs))); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range ch {
+				if dlCtx.Err() != nil {
+					return
+				}
+				if err := downloadFile(dlCtx, client, token, j.url, j.target, j.wantHash, j.mode); err != nil {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("download %s: %w", j.path, err)
+						cancel()
+					})
+					return
+				}
+				count.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	return int(count.Load()), firstErr
 }
 
 func listHFTree(ctx context.Context, client *http.Client, token, repo, rev, sub string) ([]hfTreeEntry, error) {

@@ -84,7 +84,7 @@ func Catalog() []CatalogEntry {
 				Weights:        WeightsSpec{RepoID: "mistralai/NemoChonk-Nano-95B-A7B-Preview", Revision: "001e8a39c5a0559a4da5683056bcc5547f0a2a18"},
 				DefaultProfile: "performance",
 				Runtime: RuntimeSpec{
-					Binary: "bin/tt-lab",
+					Binary: "runtime/tt-lab",
 					Source: &SourceBuildSpec{
 						Repo:     "https://github.com/LottoLottoLotto/qb2-baremetal.git",
 						Ref:      "v3.1.0-nemochonk-nano-95b",
@@ -128,7 +128,7 @@ func Catalog() []CatalogEntry {
 				MinDiskGiB:  260,
 				Weights:     WeightsSpec{RepoID: "inclusionAI/Ling-3.3-flash", Auxiliary: []string{"inclusionAI/Ling-3.3-flash-dspark"}},
 				Runtime: RuntimeSpec{
-					Binary: "bin/ling-serve",
+					Binary: "runtime/ling-serve",
 					Source: &SourceBuildSpec{
 						Repo:     "https://github.com/LottoLottoLotto/qb2-baremetal.git",
 						Ref:      "main",
@@ -172,7 +172,7 @@ func Catalog() []CatalogEntry {
 				MinDiskGiB:  260,
 				Weights:     WeightsSpec{RepoID: "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
 				Runtime: RuntimeSpec{
-					Binary: "bin/test-ds-stage5-spec",
+					Binary: "runtime/test-ds-stage5-spec",
 					Source: &SourceBuildSpec{
 						Repo:     "https://github.com/LottoLottoLotto/qb2-baremetal.git",
 						Ref:      "v0.35.0-exp-deepseek-v4.1-flash",
@@ -198,12 +198,30 @@ func Catalog() []CatalogEntry {
 			Headline:    "85.6 t/s lossless greedy | 96.0 t/s scaled-BFP4 (DFlash2)",
 			Status:      "experimental",
 			Tags:        []string{"qb2", "blackhole", "ttnn", "glimmer", "dflash2"},
+			Overlay: &Manifest{
+				Spec:        BundleSpecVersion,
+				Name:        "glimmer-1.5-30b",
+				Description: "Muse-Glimmer-1.5-30B custom TT-Metal DFlash2 speculative server",
+				Homepage:    "https://github.com/LottoLottoLotto/qb2-baremetal",
+				Kind:        "ttnn-v6",
+				Arch:        "blackhole",
+				Devices:     4,
+				Topology:    "p300x2",
+				MinKMD:      "2.11.0",
+				MinRAMGiB:   64,
+				MinDiskGiB:  80,
+				Weights:     WeightsSpec{RepoID: "meta-models/Muse-Glimmer-1.5-30B"},
+				Serve: ServeSpec{
+					Command:    []string{"bash", "./server/start_server.sh"},
+					HealthPath: "/health",
+				},
+			},
 		},
 		{
 			ID:          "qwen4-35b-a3b-p150",
-			Title:       "Qwen4-35B-A3B (Single-Chip P150 TT-NN v6)",
+			Title:       "Qwen4-35B-A3B (Single-Chip P150 TT-NN v5.1)",
 			Author:      "Lottolabs",
-			Kind:        "ttnn-v6",
+			Kind:        "container",
 			Arch:        "blackhole",
 			Devices:     1,
 			Topology:    "p150",
@@ -211,8 +229,8 @@ func Catalog() []CatalogEntry {
 			MinRAMGiB:   32,
 			MinDiskGiB:  45,
 			HFRepo:      "Lottolabs/Qwen4-35B-A3B-TT-Mixed-BFP4-BFP8-P150-tt-model",
-			WeightsRepo: "Qwen/Qwen4-35B-A3B",
-			Headline:    "117 t/s greedy | 165 t/s 4-client on 1x Blackhole P150",
+			WeightsRepo: "Lottolabs/Qwen4-35B-A3B-TT-Mixed-BFP4-BFP8-P150",
+			Headline:    "115 t/s single | 168 t/s 4-client on 1x Blackhole P150 (r8.1)",
 			Status:      "release",
 			Tags:        []string{"p150", "qb2", "blackhole", "ttnn", "qwen4"},
 		},

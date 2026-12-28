@@ -164,3 +164,39 @@ runtime:
 		t.Fatalf("expected sha256 mismatch error, got %v", err)
 	}
 }
+
+func TestParseRealV51ContainerManifestObjectImage(t *testing.T) {
+	dir := t.TempDir()
+	km := `{
+  "schema_version": "5.1",
+  "name": "qwen4-35b-a3b-tt-p150",
+  "tt_metal_version": "0.0.0.dev0",
+  "arch": "blackhole",
+  "device_count": 1,
+  "weights": {"repo_id": "Lottolabs/Qwen4-35B-A3B-TT-Mixed-BFP4-BFP8-P150"},
+  "mesh": null,
+  "resources": null,
+  "env": {},
+  "container": {
+    "image": {
+      "registry": "hf",
+      "repository": "qwen4-35b-a3b-tt-p150",
+      "tag": "tt-model/qwen4-35b-a3b-tt-p150:a82f577908d4"
+    },
+    "serve": {
+      "mesh_device": "P150",
+      "env": {"VLLM_TARGET_DEVICE": "tt"}
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "tt_kernel_manifest.json"), []byte(km), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := Validate(dir)
+	if err != nil {
+		t.Fatalf("Validate v5.1 container manifest failed: %v", err)
+	}
+	if m.Kind != "container" || m.Topology != "P150" || m.Runtime.Image != "tt-model/qwen4-35b-a3b-tt-p150:a82f577908d4" || m.Env["VLLM_TARGET_DEVICE"] != "tt" {
+		t.Fatalf("unexpected v5.1 parsed manifest: %+v", m)
+	}
+}
