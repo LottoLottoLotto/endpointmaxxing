@@ -94,6 +94,9 @@ type Launch struct {
 	// api_key flag is passed in that variable of the engine process instead of flags.api_key, so the key
 	// never shows in the host's process list.
 	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	// TenantEvict, when set, is the POST path template (starting with /, containing {tenant}) called on
+	// running instances to purge a tenant's cached prefix/KV snapshots on key revocation or admin eviction.
+	TenantEvict string `yaml:"tenant_evict,omitempty" json:"tenant_evict,omitempty"`
 	// Cleanup commands run after every stop and after an unexpected exit (errors ignored),
 	// e.g. removing a container the engine's client process left behind.
 	Cleanup [][]string `yaml:"cleanup,omitempty" json:"cleanup,omitempty"`
@@ -367,6 +370,11 @@ func (d Duration) Or(def time.Duration) time.Duration {
 // HasAPI reports whether the engine serves api.
 func (m *Manifest) HasAPI(api string) bool { return contains(m.Capabilities.APIs, api) }
 
+// SupportsTenantIsolation reports whether the engine scopes its prefix/KV cache by X-EMX-Tenant.
+func (m *Manifest) SupportsTenantIsolation() bool {
+	return contains(m.Capabilities.Features, "tenant-isolation")
+}
+
 // HasFormat reports whether the engine loads models of format f.
 func (m *Manifest) HasFormat(f string) bool { return contains(m.Capabilities.Formats, f) }
 
@@ -537,6 +545,9 @@ func (m *Manifest) Validate() []string {
 	}
 	if v := m.Launch.APIKeyEnv; v != "" && !envNameRe.MatchString(v) {
 		bad("launch.api_key_env: %q is not an environment variable name", v)
+	}
+	if te := m.Launch.TenantEvict; te != "" && (!strings.HasPrefix(te, "/") || !strings.Contains(te, "{tenant}")) {
+		bad("launch.tenant_evict: %q must start with / and contain {tenant}", te)
 	}
 	for _, c := range m.Binary.Candidates {
 		check("binary.candidates", c)

@@ -48,6 +48,7 @@ func (g *Gateway) settingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /emx/v1/aliases/{alias}", g.settingsWrite(g.removeAlias))
 
 	mux.HandleFunc("DELETE /emx/v1/clients/{name}/data", g.settingsWrite(g.eraseClient))
+	mux.HandleFunc("POST /emx/v1/cache/evict", g.settingsWrite(g.evictTenantCache))
 }
 
 // settingsWrite guards a settings change. On top of an admin key it needs the settings API enabled
@@ -227,6 +228,9 @@ func (g *Gateway) rotateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if grace <= 0 {
+		g.EvictTenant(r.Context(), k.Name)
+	}
 	g.changed(w, r, http.StatusOK, res, map[string]any{"name": k.Name, "secret": secret, "old_secret_valid_until": k.PrevExpires})
 }
 
@@ -244,6 +248,9 @@ func (g *Gateway) toggleKey(disable bool) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
+		if disable {
+			g.EvictTenant(r.Context(), name)
+		}
 		g.changed(w, r, http.StatusOK, res, map[string]any{"name": name, "disabled": disable})
 	}
 }
@@ -259,6 +266,7 @@ func (g *Gateway) removeKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	g.EvictTenant(r.Context(), name)
 	g.changed(w, r, http.StatusOK, res, map[string]any{"removed": name})
 }
 
@@ -288,13 +296,46 @@ func (g *Gateway) putTeam(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) removeTeam(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	// Collect any keys belonging to this team so their engine prefix caches are also evicted.
+	domains := []string{name}
+	if ks, err := keys.Load(); err == nil {
+		for _, k := range ks.Keys {
+			if k.Team == name {
+				domains = append(domains, k.Name)
+			}
+		}
+	}
 	res, err := settings.RemoveTeam(name)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	g.EvictTenant(r.Context(), domains...)
 	g.reloadNow()
 	g.changed(w, r, http.StatusOK, res, map[string]any{"removed": name})
+}
+
+func (g *Gateway) evictTenantCache(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Tenant  string   `json:"tenant"`
+		Tenants []string `json:"tenants"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var domains []string
+	if strings.TrimSpace(req.Tenant) != "" {
+		domains = append(domains, req.Tenant)
+	}
+	domains = append(domains, req.Tenants...)
+	if len(domains) == 0 {
+		writeErr(w, errs.New(errs.Usage, `body must give "tenant" or "tenants"`))
+		return
+	}
+	n := g.EvictTenant(r.Context(), domains...)
+	g.admin(r, fmt.Sprintf("evicted tenant cache (%s) on %d engine(s) [api from %s]", strings.Join(domains, ","), n, clientIP(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"tenants": domains, "evicted_engines": n})
 }
 
 // ---- prices ----

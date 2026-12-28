@@ -1,0 +1,94 @@
+spec: emx.engine/v1
+id: ttmx
+name: TTMaxxing (Tenstorrent native & baremetal)
+description: >-
+  Tenstorrent-native modular inference engine (ttmx) supporting both TTNN and zero-Docker
+  bare-metal C-ABI backends on exclusive Tenstorrent chips with prefix caching, speculative
+  decoding, and multi-tenant isolation.
+homepage: https://github.com/LottoLottoLotto/ttmaxxing
+
+binary:
+  env: TTMX_BIN
+  candidates:
+    - ttmx
+    - ~/.local/bin/ttmx
+    - "{data}/engines/ttmx/bin/ttmx"
+  version: [--version]
+
+vars:
+  backend: ttnn
+  precision: bfp8
+  prefix_cache_gb: "16"
+  cache: "{data}/ttmx-cache/{name}"
+  k1_cache: "{cache}/k1"
+
+launch:
+  command:
+    - "{bin}"
+    - serve
+    - --in-process
+    - --backend
+    - "{backend}"
+    - --model
+    - "{model_path}"
+    - --served-model-name
+    - "{name}"
+    - --host
+    - "{host}"
+    - --port
+    - "{port}"
+    - --precision
+    - "{precision}"
+    - --prefix-cache-gb
+    - "{prefix_cache_gb}"
+    - --stock-cache
+    - "{cache}"
+    - --k1-cache
+    - "{k1_cache}"
+    - "{pre_args}"
+  env:
+    TT_VISIBLE_DEVICES: "{devices}"
+    TTMX_LOCK_MODE: emx
+  stop_signal: SIGTERM
+  stop_timeout: 60s
+  api_key_env: TTMX_API_KEY
+  tenant_evict: /admin/tenants/{tenant}/evict
+  prepare:
+    - [mkdir, -p, "{cache}", "{k1_cache}"]
+
+health:
+  path: /health
+  timeout: 45m
+
+context:
+  path: /v1/models
+  field: data.0.max_model_len
+
+slots:
+  path: /props
+  field: total_slots
+
+vision:
+  path: /props
+  field: modalities.vision
+
+accelerator:
+  kind: tenstorrent
+  devices: 4
+  lock: emx
+  reset_on_kill: true
+
+flags:
+  ctx: [--max-seq-len, "{value}"]
+  parallel: [--max-num-seqs, "{value}"]
+  tp: [--tp, "{value}"]
+
+capabilities:
+  formats: [safetensors, any]
+  quantizations: [bf16, fp16, fp8, bfp8, bfp4, mxfp4]
+  apis: [chat, completions, responses, messages]
+  features: [tenstorrent, streaming, tool-calling, reasoning, structured-outputs, vision, prefix-cache, speculative, sessions, tenant-isolation]
+
+routing:
+  # Opt-in via --engine ttmx so generic NVIDIA safetensors/exl3 checkpoints keep their default engine.
+  priority: {safetensors: 0, any: 0}

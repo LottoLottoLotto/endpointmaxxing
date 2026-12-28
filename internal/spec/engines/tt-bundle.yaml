@@ -42,6 +42,7 @@ launch:
   stop_signal: SIGTERM
   stop_timeout: 45s
   api_key_env: TTX_API_KEY
+  tenant_evict: /admin/tenants/{tenant}/evict
   prepare:
     - [mkdir, -p, "{cache}"]
 
@@ -52,6 +53,14 @@ health:
 context:
   path: /v1/models
   field: data.0.max_model_len
+
+slots:
+  path: /props
+  field: total_slots
+
+vision:
+  path: /props
+  field: modalities.vision
 
 accelerator:
   kind: tenstorrent
@@ -67,8 +76,8 @@ flags:
 capabilities:
   formats: [tt-bundle]
   quantizations: ["*"]
-  apis: [chat, completions]
-  features: [tenstorrent, baremetal, ttnn, zero-docker]
+  apis: [chat, completions, responses]
+  features: [tenstorrent, baremetal, ttnn, zero-docker, tenant-isolation]
 
 routing:
   priority: {tt-bundle: 90}

@@ -192,12 +192,14 @@ type Plan struct {
 	// Hosting marks a multi-model host launch (no model; models are loaded over HTTP).
 	Hosting bool `json:"hosting,omitempty"`
 
-	lockMode    string // emx | engine (Tenstorrent)
-	resetOnKill bool
-	stopSignal  string
-	stopTimeout time.Duration
-	readyIn     time.Duration
-	apiKey      string
+	lockMode        string // emx | engine (Tenstorrent)
+	resetOnKill     bool
+	tenantIsolation bool
+	tenantEvict     string
+	stopSignal      string
+	stopTimeout     time.Duration
+	readyIn         time.Duration
+	apiKey          string
 }
 
 // vars returns the placeholder values for one launch: base, binary and request values,
@@ -296,6 +298,7 @@ func (e *Engine) Build(r Request) (*Plan, error) {
 		Host: r.Host, Port: r.Port, Env: map[string]string{}, APIs: e.Capabilities.APIs,
 		Accelerator: e.AcceleratorKind(), Devices: r.Devices, Hosting: e.Host != nil,
 		lockMode: e.Accelerator.Lock, resetOnKill: e.Accelerator.ResetOnKill,
+		tenantIsolation: e.SupportsTenantIsolation(), tenantEvict: e.Launch.TenantEvict,
 		stopSignal: e.Launch.StopSignal, stopTimeout: e.Launch.StopTimeout.Or(30 * time.Second),
 		readyIn: e.Health.Timeout.Or(10 * time.Minute), apiKey: r.Flags["api_key"],
 	}

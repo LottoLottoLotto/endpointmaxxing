@@ -64,6 +64,9 @@ type Instance struct {
 	// Cleanup runs after the instance stops or dies; ResetOnKill resets its chips after a forced stop or crash.
 	Cleanup     [][]string `json:"cleanup,omitempty"`
 	ResetOnKill bool       `json:"reset_on_kill,omitempty"`
+	// TenantIsolation marks engines that scope prefix/KV cache by X-EMX-Tenant; TenantEvict is the POST path template.
+	TenantIsolation bool   `json:"tenant_isolation,omitempty"`
+	TenantEvict     string `json:"tenant_evict,omitempty"`
 
 	StopSignal  string        `json:"stop_signal,omitempty"`
 	StopTimeout time.Duration `json:"stop_timeout"`
@@ -464,6 +467,7 @@ func start(p *Plan, id, owner string) (*Instance, error) {
 		StartedAt: time.Now().UTC(), StopSignal: p.stopSignal, StopTimeout: p.stopTimeout, ReadyIn: p.readyIn,
 		APIKey: p.apiKey, GPUs: p.GPUs, PlannedMiB: p.PlannedMiB,
 		Accelerator: p.Accelerator, Devices: p.Devices, Cleanup: p.Cleanup, ResetOnKill: p.resetOnKill,
+		TenantIsolation: p.tenantIsolation, TenantEvict: p.tenantEvict,
 		Hosting: p.Hosting,
 	}
 	for i := 0; i < 50 && in.StartTick == 0; i++ {

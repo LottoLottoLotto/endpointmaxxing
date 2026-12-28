@@ -527,6 +527,7 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 			panic(aborted)
 		}
 	}()
+	tenant := tenantToken(cacheDomain(p, rec))
 	for attempt := 0; attempt < maxAttempts && attempt < len(cands); attempt++ {
 		in = cands[attempt]
 		var call *meshCall
@@ -541,7 +542,7 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 				mw.iso.hold = time.Now().Add(d)
 			}
 		}
-		lastErr = g.forward(mw, r, in, api, body, rec.ID, call)
+		lastErr = g.forward(mw, r, in, api, body, rec.ID, tenant, call)
 		if lastErr == nil || mw.status != 0 || r.Context().Err() != nil {
 			break
 		}
@@ -580,7 +581,62 @@ type errPeerFailed struct {
 
 func (e errPeerFailed) Error() string { return fmt.Sprintf("answered %d: %s", e.status, e.msg) }
 
-func (g *Gateway) forward(mw *meteredWriter, r *http.Request, in *runtime.Instance, api string, body []byte, reqID string, call *meshCall) error {
+// tenantToken converts an internal cache domain into a single printable URL-safe word for X-EMX-Tenant.
+func tenantToken(domain string) string {
+	s := strings.TrimSpace(domain)
+	if s == "" {
+		return "default"
+	}
+	return url.PathEscape(s)
+}
+
+// EvictTenant notifies every running local engine that declares launch.tenant_evict to purge cached
+// prefix/KV state for the given cache domains. Returns the number of successful engine eviction calls.
+func (g *Gateway) EvictTenant(ctx context.Context, domains ...string) int {
+	if len(domains) == 0 {
+		return 0
+	}
+	ins, err := runtime.List()
+	if err != nil || len(ins) == 0 {
+		return 0
+	}
+	evicted := 0
+	client := &http.Client{Timeout: 3 * time.Second}
+	seen := map[string]bool{}
+	for _, raw := range domains {
+		tok := tenantToken(raw)
+		if tok == "" || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		for _, in := range ins {
+			if !in.Alive() || in.TenantEvict == "" || in.BaseURL == "" {
+				continue
+			}
+			ep := strings.ReplaceAll(in.TenantEvict, "{tenant}", tok)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(in.BaseURL, "/")+ep, nil)
+			if err != nil {
+				continue
+			}
+			if in.APIKey != "" {
+				req.Header.Set("Authorization", "Bearer "+in.APIKey)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				g.Log.Printf("tenant evict %s on %s: %v", tok, in.ID, err)
+				continue
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				evicted++
+			}
+		}
+	}
+	return evicted
+}
+
+func (g *Gateway) forward(mw *meteredWriter, r *http.Request, in *runtime.Instance, api string, body []byte, reqID, tenant string, call *meshCall) error {
 	g.acquire(in.ID)
 	defer g.release(in.ID)
 	target, _ := url.Parse(in.BaseURL)
@@ -628,10 +684,14 @@ func (g *Gateway) forward(mw *meteredWriter, r *http.Request, in *runtime.Instan
 			pr.Out.Header.Del("x-api-key")
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-Emx-Client")
-			pr.Out.Header.Del("X-Emx-Node") // the choice of machine is made: the peer serves it
+			pr.Out.Header.Del("X-Emx-Node")   // the choice of machine is made: the peer serves it
+			pr.Out.Header.Del("X-Emx-Tenant") // never trust client-supplied tenant headers
 			pr.Out.Header.Set("X-Request-Id", reqID)
 			// The body parsed as JSON; strict engines (vLLM) reject other declared types.
 			pr.Out.Header.Set("Content-Type", "application/json")
+			if in.TenantIsolation && call == nil {
+				pr.Out.Header.Set("X-Emx-Tenant", tenant)
+			}
 			if in.APIKey != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+in.APIKey)
 				if api == "messages" {
