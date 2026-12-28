@@ -67,7 +67,7 @@ flags:
 capabilities:
   formats: [tt-bundle]
   quantizations: ["*"]
-  apis: [chat, completions, responses, messages]
+  apis: [chat, completions]
   features: [tenstorrent, baremetal, ttnn, zero-docker]
 
 routing:

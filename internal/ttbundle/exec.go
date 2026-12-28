@@ -72,6 +72,12 @@ func PlanExec(opts ExecOpts) (*ExecPlan, *Manifest, error) {
 			envMap[k] = v
 		}
 	}
+	if cacheDir != "" {
+		envMap["TTX_CACHE_DIR"] = cacheDir
+		if envMap["TT_NC_TTQ_CACHE"] == "" {
+			envMap["TT_NC_TTQ_CACHE"] = cacheDir
+		}
+	}
 	for k, v := range m.Env {
 		envMap[k] = v
 	}
