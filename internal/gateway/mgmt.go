@@ -126,14 +126,20 @@ func filterFrom(r *http.Request) (store.Filter, error) {
 	return f, nil
 }
 
-// ParseSince accepts a duration back from now (90m, 24h, 7d) or a date/time (2026-10-01, RFC 3339).
+// ParseSince accepts a positive duration back from now (90m, 24h, 7d) or a date/time (2026-10-01, RFC 3339).
 func ParseSince(s string) (time.Time, error) {
 	if strings.HasSuffix(s, "d") {
 		if n, err := strconv.Atoi(strings.TrimSuffix(s, "d")); err == nil {
+			if n < 0 {
+				return time.Time{}, errs.New(errs.Usage, "time %q: duration must not be negative", s)
+			}
 			return time.Now().AddDate(0, 0, -n), nil
 		}
 	}
 	if d, err := time.ParseDuration(s); err == nil {
+		if d < 0 {
+			return time.Time{}, errs.New(errs.Usage, "time %q: duration must not be negative", s)
+		}
 		return time.Now().Add(-d), nil
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02"} {

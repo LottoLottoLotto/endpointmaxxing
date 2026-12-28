@@ -38,7 +38,14 @@ func ProcessUsage(gpus []GPU) (Usage, error) {
 			u.rssGPU = g.Index
 		}
 	}
-	if len(gpus) == 0 || gpus[0].Vendor != VendorNVIDIA || !Available() {
+	hasNVIDIA := false
+	for _, g := range gpus {
+		if g.Vendor == VendorNVIDIA {
+			hasNVIDIA = true
+			break
+		}
+	}
+	if !hasNVIDIA || !Available() {
 		return u, nil
 	}
 	rows, err := query("--query-compute-apps=pid,gpu_uuid,used_memory")

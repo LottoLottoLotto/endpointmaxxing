@@ -25,7 +25,10 @@ import (
 // webhookTimeout bounds one webhook delivery attempt.
 const webhookTimeout = 5 * time.Second
 
-var webhookClient = &http.Client{Timeout: webhookTimeout}
+var webhookClient = &http.Client{
+	Timeout:       webhookTimeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // alertPayload is the "json" webhook format.
 type alertPayload struct {

@@ -103,6 +103,10 @@ type meshState struct {
 	speeds  map[string]float64
 	speedAt time.Time
 	wake    chan struct{}
+	// Coalesces tellFollowers() bursts into one in-flight notification round, cancelled on shutdown.
+	ctx           context.Context
+	notifyRunning bool
+	notifyPending bool
 }
 
 func (g *Gateway) meshCfg() config.Mesh { return g.App.Config().Mesh }
@@ -177,18 +181,24 @@ func meshClient(caFile string, t config.TLS, headerTimeout time.Duration) (*http
 			conf.Certificates = []tls.Certificate{cert}
 		}
 	}
-	return &http.Client{Transport: &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig:       conf,
-		MaxIdleConnsPerHost:   64,
-		IdleConnTimeout:       90 * time.Second,
-		ResponseHeaderTimeout: headerTimeout, // as for local engines: the peer may be starting the model
-	}}, nil
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 nil,
+			DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSClientConfig:       conf,
+			MaxIdleConnsPerHost:   64,
+			IdleConnTimeout:       90 * time.Second,
+			ResponseHeaderTimeout: headerTimeout, // as for local engines: the peer may be starting the model
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }
 
 // meshLoop polls the peers and, on a follower, copies keys and shared settings, until ctx ends.
 func (g *Gateway) meshLoop(ctx context.Context) {
+	g.mesh.mu.Lock()
+	g.mesh.ctx = ctx
+	g.mesh.mu.Unlock()
 	for {
 		if err := g.meshRefresh(); err != nil {
 			g.Log.Printf("mesh: %v", err)
@@ -228,19 +238,53 @@ func (g *Gateway) meshSyncNow(*http.Request) (any, error) {
 }
 
 // tellFollowers asks the other machines to copy the keys and shared settings now, after a change here.
+// Concurrent bursts are coalesced so at most one notification round runs at a time, and in-flight
+// notifications cancel when the gateway shuts down.
 func (g *Gateway) tellFollowers() {
 	m := g.meshCfg()
 	if !m.Enabled() || m.Follower() {
 		return
 	}
-	for _, p := range g.upPeers() {
-		go func() {
-			var out map[string]bool
-			if err := g.meshCall(context.Background(), http.MethodPost, p.URL, "/emx/v1/mesh/sync", &out); err != nil {
-				g.Log.Printf("mesh: telling %s the keys changed: %v (it copies them within %s)", p.Name, err, m.Every())
-			}
-		}()
+	g.mesh.mu.Lock()
+	if g.mesh.notifyRunning {
+		g.mesh.notifyPending = true
+		g.mesh.mu.Unlock()
+		return
 	}
+	g.mesh.notifyRunning = true
+	ctx := g.mesh.ctx
+	g.mesh.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		for {
+			cur := g.meshCfg()
+			if cur.Enabled() && !cur.Follower() && ctx.Err() == nil {
+				var wg sync.WaitGroup
+				for _, p := range g.upPeers() {
+					wg.Add(1)
+					go func(peer *peerView) {
+						defer wg.Done()
+						var out map[string]bool
+						if err := g.meshCall(ctx, http.MethodPost, peer.URL, "/emx/v1/mesh/sync", &out); err != nil && ctx.Err() == nil {
+							g.Log.Printf("mesh: telling %s the keys changed: %v (it copies them within %s)", peer.Name, err, cur.Every())
+						}
+					}(p)
+				}
+				wg.Wait()
+			}
+			g.mesh.mu.Lock()
+			if !g.mesh.notifyPending || ctx.Err() != nil {
+				g.mesh.notifyPending = false
+				g.mesh.notifyRunning = false
+				g.mesh.mu.Unlock()
+				return
+			}
+			g.mesh.notifyPending = false
+			g.mesh.mu.Unlock()
+		}
+	}()
 }
 
 // meshGet makes a signed GET to peer and checks the signed answer.
