@@ -79,6 +79,8 @@ type Manifest struct {
 	MinRAMGiB      int                    `yaml:"min_ram_gib,omitempty" json:"min_ram_gib,omitempty"`
 	MinDiskGiB     int                    `yaml:"min_disk_gib,omitempty" json:"min_disk_gib,omitempty"`
 	MaxModelLen    int                    `yaml:"max_model_len,omitempty" json:"max_model_len,omitempty"`
+	MaxNumSeqs     int                    `yaml:"max_num_seqs,omitempty" json:"max_num_seqs,omitempty"`
+	Vision         *bool                  `yaml:"vision,omitempty" json:"vision,omitempty"`
 	Weights        WeightsSpec            `yaml:"weights,omitempty" json:"weights,omitempty"`
 	Runtime        RuntimeSpec            `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	Prepare        *PrepareSpec           `yaml:"prepare,omitempty" json:"prepare,omitempty"`
@@ -162,12 +164,12 @@ type rawKernelManifest struct {
 		} `json:"serve"`
 	} `json:"container"`
 	TTBaremetal *struct {
-		MinKMD     string           `json:"min_kmd"`
-		MinRAMGiB  int              `json:"min_ram_gib"`
-		MinDiskGiB int              `json:"min_disk_gib"`
-		Runtime    RuntimeSpec      `json:"runtime"`
-		Prepare    *PrepareSpec     `json:"prepare"`
-		Serve      ServeSpec        `json:"serve"`
+		MinKMD     string       `json:"min_kmd"`
+		MinRAMGiB  int          `json:"min_ram_gib"`
+		MinDiskGiB int          `json:"min_disk_gib"`
+		Runtime    RuntimeSpec  `json:"runtime"`
+		Prepare    *PrepareSpec `json:"prepare"`
+		Serve      ServeSpec    `json:"serve"`
 	} `json:"tt_baremetal"`
 }
 

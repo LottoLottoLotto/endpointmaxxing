@@ -32,6 +32,7 @@ func cmdTT() *command {
 			ttSearchCmd(),
 			ttInfoCmd(),
 			ttPullCmd(),
+			ttPrepareCmd(),
 			ttInitCmd(),
 			ttValidateCmd(),
 			ttExecBundleCmd(),
@@ -322,6 +323,7 @@ func ttPullCmd() *command {
 			rev := fs.String("revision", "", "Hugging Face revision/branch (default: main)")
 			fromSource := fs.Bool("from-source", false, "compile runtime.source locally from git")
 			runInstall := fs.Bool("install", false, "run bundle install.sh immediately after pulling")
+			runPrepare := fs.Bool("prepare", false, "run lock-free weight preparation (ttx prepare) right after pulling")
 			noRegister := fs.Bool("no-register", false, "pull bundle files only; skip registering in emx")
 			force := fs.Bool("force", false, "overwrite existing pulled bundle and emx model entry")
 			return func(e *env, pos, _ []string) error {
@@ -334,7 +336,7 @@ func ttPullCmd() *command {
 				}
 				res, err := pullAndRegister(e, a, pullRegOpts{
 					Ref: pos[0], Name: *name, Profile: *profile, Revision: *rev,
-					FromSource: *fromSource, RunInstall: *runInstall,
+					FromSource: *fromSource, RunInstall: *runInstall, RunPrepare: *runPrepare,
 					NoRegister: *noRegister, Force: *force,
 				})
 				if err != nil {
@@ -357,15 +359,16 @@ func ttPullCmd() *command {
 }
 
 type pullRegOpts struct {
-	Ref, Name, Profile, Revision     string
-	FromSource, RunInstall           bool
-	NoRegister, Force                bool
+	Ref, Name, Profile, Revision       string
+	FromSource, RunInstall, RunPrepare bool
+	NoRegister, Force                  bool
 }
 
 type pullRegResult struct {
-	Pull       *ttbundle.PullResult `json:"pull"`
-	Registered bool                 `json:"registered"`
-	Engine     string               `json:"engine,omitempty"`
+	Pull       *ttbundle.PullResult    `json:"pull"`
+	Prepare    *ttbundle.PrepareResult `json:"prepare,omitempty"`
+	Registered bool                    `json:"registered"`
+	Engine     string                  `json:"engine,omitempty"`
 }
 
 func pullAndRegister(e *env, a *app.App, opts pullRegOpts) (*pullRegResult, error) {
@@ -382,6 +385,19 @@ func pullAndRegister(e *env, a *app.App, opts pullRegOpts) (*pullRegResult, erro
 		return nil, err
 	}
 	out := &pullRegResult{Pull: pr}
+	if opts.RunPrepare {
+		prep, perr := ttbundle.Prepare(e.ctx, ttbundle.PrepareOpts{
+			Dir:      pr.Dir,
+			Name:     pr.Name,
+			Profile:  opts.Profile,
+			Force:    opts.Force,
+			Progress: e.progress,
+		})
+		if perr != nil {
+			return nil, perr
+		}
+		out.Prepare = prep
+	}
 	if opts.NoRegister {
 		return out, nil
 	}
@@ -405,6 +421,65 @@ func pullAndRegister(e *env, a *app.App, opts pullRegOpts) (*pullRegResult, erro
 	out.Registered = true
 	out.Engine = added.Engine
 	return out, nil
+}
+
+func ttPrepareCmd() *command {
+	return &command{
+		name:     "prepare",
+		synopsis: "<model|org/repo|dir> [--cache C] [--weights W] [--profile P] [--force]",
+		summary:  "download/convert bundle weights on the host without locking Tenstorrent chips",
+		host:     true,
+		build: func(fs *flag.FlagSet) action {
+			cacheDir := fs.String("cache", "", "output converted weight cache directory (default: ttx cache)")
+			weightsDir := fs.String("weights", "", "local raw weights directory override")
+			profile := fs.String("profile", "", "bundle profile (e.g. performance, lossless)")
+			force := fs.Bool("force", false, "re-run install/prepare steps even if markers exist")
+			return func(e *env, pos, _ []string) error {
+				if err := wantArgs("tt prepare", pos, 1, 1); err != nil {
+					return err
+				}
+				a, err := e.app()
+				if err != nil {
+					return err
+				}
+				ref := pos[0]
+				dir := ""
+				name := ref
+				if rm, ok := a.RegisteredModel(ref); ok {
+					dir = paths.Expand(rm.Source)
+					name = rm.Name
+				} else if st, serr := os.Stat(filepath.Join(ttbundle.BundlesDir(), ref)); serr == nil && st.IsDir() {
+					dir = filepath.Join(ttbundle.BundlesDir(), ref)
+				} else if st, serr := os.Stat(paths.Expand(ref)); serr == nil && st.IsDir() {
+					dir = paths.Expand(ref)
+					name = filepath.Base(dir)
+				} else {
+					pulled, perr := pullAndRegister(e, a, pullRegOpts{Ref: ref})
+					if perr != nil {
+						return perr
+					}
+					dir = pulled.Pull.Dir
+					name = pulled.Pull.Name
+				}
+				res, err := ttbundle.Prepare(e.ctx, ttbundle.PrepareOpts{
+					Dir:        dir,
+					Name:       name,
+					CacheDir:   paths.Expand(*cacheDir),
+					WeightsDir: paths.Expand(*weightsDir),
+					Profile:    *profile,
+					Force:      *force,
+					Progress:   e.progress,
+				})
+				if err != nil {
+					return err
+				}
+				return e.out(res, func(w io.Writer) {
+					fmt.Fprintf(w, "prepared %s (cache=%s installed=%s prepared=%s)\n",
+						res.Name, res.CacheDir, yesno(res.Installed), yesno(res.Prepared))
+				})
+			}
+		},
+	}
 }
 
 func ttInitCmd() *command {
@@ -552,6 +627,7 @@ Bundle & Hardware Commands:
   search       search builtin catalog and Hugging Face Hub for Tenstorrent bundles
   info         inspect a bundle's manifest, profiles and compatibility on this box
   pull         pull a catalog alias, Hugging Face org/repo, or local bundle and register in emx
+  prepare      download/convert bundle weights lock-free while other models keep serving
   init         scaffold a publishable bundle (tt-bundle.yaml + tt_kernel_manifest.json + run.sh)
   validate     validate a bundle directory's manifests, paths and host readiness
 
@@ -599,7 +675,7 @@ func MainTTX(args []string) int {
 	sub := rest[0]
 	tail := rest[1:]
 	switch sub {
-	case "doctor", "list", "search", "info", "pull", "init", "validate", "exec-bundle":
+	case "doctor", "list", "search", "info", "pull", "prepare", "init", "validate", "exec-bundle":
 		return Main(append(append(globalFlags, "tt", sub), tail...))
 	case "ps", "stop", "logs", "health", "bench", "version":
 		return Main(append(append(globalFlags, sub), tail...))

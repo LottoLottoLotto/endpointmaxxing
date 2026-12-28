@@ -16,6 +16,8 @@ import (
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/app"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/gpu"
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/model"
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/paths"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/runtime"
 )
 
@@ -71,43 +73,84 @@ func Resolve(a *app.App, m config.Model, in *runtime.Instance) *Meta {
 		}
 		return fallback
 	}
+	var bundle *model.TTBundleSummary
+	if m.Format == "tt-bundle" || model.IsTTBundleDir(paths.Expand(m.Source)) {
+		if bs, berr := model.InspectTTBundle(paths.Expand(m.Source)); berr == nil {
+			bundle = bs
+		}
+	}
+
 	hf := ""
+	hfSrc := "registry"
 	if hfRepoRe.MatchString(m.Source) && !strings.HasPrefix(m.Source, ".") {
 		if _, err := os.Stat(m.Source); err != nil { // a repo id, not a relative path
 			hf = m.Source
 		}
 	}
-	meta.HFID = pick("hf_id", b.HFID, hf, "registry")
-	meta.Revision = b.Revision
+	if hf == "" && bundle != nil && bundle.WeightsRepo != "" {
+		hf, hfSrc = bundle.WeightsRepo, "bundle"
+	}
+	meta.HFID = pick("hf_id", b.HFID, hf, hfSrc)
+	revFallback, revSrc := "", ""
+	if bundle != nil && bundle.WeightsRevision != "" {
+		revFallback, revSrc = bundle.WeightsRevision, "bundle"
+	}
+	meta.Revision = pick("revision", b.Revision, revFallback, revSrc)
 	meta.Quantization = pick("quantization", b.Quantization, m.Quant, "registry")
 
 	name := lmxEngineNames[in.Engine]
+	nameSrc := "detected"
+	if name == "" && bundle != nil {
+		if bundle.Kind == "baremetal" {
+			name, nameSrc = "tt-lab", "bundle"
+		} else {
+			name, nameSrc = "vllm", "bundle"
+		}
+	}
 	if name == "" {
 		name = "custom"
 	}
-	meta.EngineName = pick("engine_name", b.EngineName, name, "detected")
+	meta.EngineName = pick("engine_name", b.EngineName, name, nameSrc)
 	var version, repo, commit string
+	verSrc, repoSrc, commitSrc := "engine", "detected", "detected"
 	if en, err := a.Engine(in.Engine); err == nil && en.Installed() {
 		if in.Engine != "strata" { // lmx reads a Strata server's version from /props
 			version = en.Version()
 		}
 		repo, commit = gitProvenance(filepath.Dir(en.Bin))
 	}
-	meta.EngineVersion = pick("engine_version", b.EngineVersion, version, "engine")
-	meta.EngineRepository = pick("engine_repository", b.EngineRepository, repo, "detected")
-	meta.EngineCommit = pick("engine_commit", b.EngineCommit, commit, "detected")
+	if bundle != nil {
+		if version == "" && bundle.EngineVersion != "" {
+			version, verSrc = bundle.EngineVersion, "bundle"
+		}
+		if repo == "" && bundle.EngineRepo != "" {
+			repo, repoSrc = bundle.EngineRepo, "bundle"
+		}
+		if commit == "" && bundle.EngineCommit != "" {
+			commit, commitSrc = bundle.EngineCommit, "bundle"
+		}
+	}
+	meta.EngineVersion = pick("engine_version", b.EngineVersion, version, verSrc)
+	meta.EngineRepository = pick("engine_repository", b.EngineRepository, repo, repoSrc)
+	meta.EngineCommit = pick("engine_commit", b.EngineCommit, commit, commitSrc)
 
 	backend := ""
+	backendSrc := "detected"
 	switch {
+	case bundle != nil && bundle.Kind == "baremetal":
+		backend, backendSrc = "baremetal", "bundle"
 	case in.Accelerator == "tenstorrent" || len(in.Devices) > 0:
 		backend = "tt-metal"
 	case len(in.GPUs) > 0:
 		backend = "cuda"
 	}
-	meta.Backend = pick("backend", b.Backend, backend, "detected")
+	meta.Backend = pick("backend", b.Backend, backend, backendSrc)
 	meta.ContextLength = b.ContextLength
 	if meta.ContextLength > 0 {
 		meta.Sources["context_length"] = "config"
+	} else if bundle != nil && bundle.MaxModelLen > 0 {
+		meta.ContextLength = bundle.MaxModelLen
+		meta.Sources["context_length"] = "bundle"
 	}
 	meta.Spec, meta.Notes = b.Spec, b.Notes
 
@@ -174,14 +217,21 @@ func normalizeRepoURL(u string) string {
 	return strings.TrimSuffix(u, ".git")
 }
 
-// ttBoards names Tenstorrent cards (sysfs tt_card_type) as LocalMaxxing does, with their memory in GB.
+// ttSysClassRoot is the Linux sysfs root for Tenstorrent cards (overridable in tests).
+var ttSysClassRoot = "/sys/class/tenstorrent"
+
+// ttBoards names Tenstorrent cards (sysfs tt_card_type) as LocalMaxxing does, with their memory per board
+// in GB and how many ASICs (/dev/tenstorrent/<n> nodes) live on one physical board.
 var ttBoards = map[string]struct {
-	name string
-	gb   float64
+	name          string
+	gb            float64
+	chipsPerBoard int
 }{
-	"p150a": {"Tenstorrent P150", 32}, "p150b": {"Tenstorrent P150", 32}, "p150c": {"Tenstorrent P150", 32},
-	"p100a": {"Tenstorrent P100", 28}, "p300": {"Tenstorrent P300", 64},
-	"n150": {"Tenstorrent N150", 12}, "n300": {"Tenstorrent N300", 24},
+	"p150a": {"Tenstorrent P150", 32, 1}, "p150b": {"Tenstorrent P150", 32, 1}, "p150c": {"Tenstorrent P150", 32, 1},
+	"p100": {"Tenstorrent P100", 28, 1}, "p100a": {"Tenstorrent P100", 28, 1},
+	"p300": {"Tenstorrent P300", 64, 2}, "p300a": {"Tenstorrent P300", 64, 2},
+	"p300b": {"Tenstorrent P300", 64, 2}, "p300c": {"Tenstorrent P300", 64, 2},
+	"n150": {"Tenstorrent N150", 12, 1}, "n300": {"Tenstorrent N300", 24, 2},
 }
 
 // DetectHardware describes the host and the accelerators in shape LocalMaxxing expects: hwClass, gpuName,
@@ -194,10 +244,15 @@ func DetectHardware(in *runtime.Instance) (map[string]any, []string) {
 	}
 	switch {
 	case in.Accelerator == "tenstorrent" || len(in.Devices) > 0:
-		names := map[string]int{}
-		var mem float64
+		type boardCount struct {
+			name          string
+			gb            float64
+			chipsPerBoard int
+			chips         int
+		}
+		byType := map[string]*boardCount{}
 		for _, chip := range in.Devices {
-			raw, err := os.ReadFile(fmt.Sprintf("/sys/class/tenstorrent/tenstorrent!%d/tt_card_type", chip))
+			raw, err := os.ReadFile(filepath.Join(ttSysClassRoot, fmt.Sprintf("tenstorrent!%d", chip), "tt_card_type"))
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("Tenstorrent chip %d: board type unknown (%v)", chip, err))
 				continue
@@ -206,10 +261,22 @@ func DetectHardware(in *runtime.Instance) (map[string]any, []string) {
 			b, ok := ttBoards[typ]
 			if !ok {
 				b.name = "Tenstorrent " + strings.ToUpper(typ)
+				b.chipsPerBoard = 1
 				problems = append(problems, fmt.Sprintf("Tenstorrent board %q is not in emx's table: check the name and memory", typ))
 			}
-			names[b.name]++
-			mem += b.gb
+			bc := byType[typ]
+			if bc == nil {
+				bc = &boardCount{name: b.name, gb: b.gb, chipsPerBoard: max(1, b.chipsPerBoard)}
+				byType[typ] = bc
+			}
+			bc.chips++
+		}
+		names := map[string]int{}
+		var mem float64
+		for _, bc := range byType {
+			boards := (bc.chips + bc.chipsPerBoard - 1) / bc.chipsPerBoard
+			names[bc.name] += boards
+			mem += float64(boards) * bc.gb
 		}
 		setGPUs(hw, names, mem, &problems)
 	case len(in.GPUs) > 0:

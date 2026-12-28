@@ -52,12 +52,12 @@ type PullOpts struct {
 
 // PullResult summarizes an installed/pulled bundle.
 type PullResult struct {
-	Name         string    `json:"name"`
-	Dir          string    `json:"dir"`
-	Source       string    `json:"source"`
-	Manifest     *Manifest `json:"manifest"`
-	BuiltBinary  string    `json:"built_binary,omitempty"`
-	Warnings     []string  `json:"warnings,omitempty"`
+	Name        string    `json:"name"`
+	Dir         string    `json:"dir"`
+	Source      string    `json:"source"`
+	Manifest    *Manifest `json:"manifest"`
+	BuiltBinary string    `json:"built_binary,omitempty"`
+	Warnings    []string  `json:"warnings,omitempty"`
 }
 
 // Pull downloads or imports a Tenstorrent bundle (catalog alias, Hugging Face

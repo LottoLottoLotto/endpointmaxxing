@@ -13,6 +13,11 @@ import (
 func DeclaresVision(source string) (images, known bool) {
 	data, err := os.ReadFile(filepath.Join(source, "config.json"))
 	if err != nil {
+		if IsTTBundleDir(source) {
+			if b, berr := InspectTTBundle(source); berr == nil && b.Vision != nil {
+				return *b.Vision, true
+			}
+		}
 		return false, false
 	}
 	var cfg map[string]json.RawMessage

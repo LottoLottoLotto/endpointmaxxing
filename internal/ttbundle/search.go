@@ -13,13 +13,13 @@ import (
 
 // SearchHit is one bundle returned by `ttx search`.
 type SearchHit struct {
-	ID       string `json:"id"`
-	Source   string `json:"source"` // "catalog" | "huggingface"
-	Kind     string `json:"kind,omitempty"`
-	Devices  int    `json:"devices,omitempty"`
-	Arch     string `json:"arch,omitempty"`
-	Summary  string `json:"summary,omitempty"`
-	Downloads int   `json:"downloads,omitempty"`
+	ID        string `json:"id"`
+	Source    string `json:"source"` // "catalog" | "huggingface"
+	Kind      string `json:"kind,omitempty"`
+	Devices   int    `json:"devices,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Downloads int    `json:"downloads,omitempty"`
 }
 
 // Search matches query against the curated builtin catalog and optionally the

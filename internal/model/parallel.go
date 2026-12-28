@@ -10,6 +10,12 @@ import (
 // when its own files decide that: a Strata config serves one request at a time unless it sets "parallel".
 // known is false for every other kind of model, where the engine's launch flags decide.
 func DeclaredParallel(source string) (n int, known bool) {
+	if IsTTBundleDir(source) {
+		if b, err := InspectTTBundle(source); err == nil && b.MaxNumSeqs > 0 {
+			return b.MaxNumSeqs, true
+		}
+		return 0, false
+	}
 	if !strings.HasSuffix(source, ".json") {
 		return 0, false
 	}

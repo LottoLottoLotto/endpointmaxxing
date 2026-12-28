@@ -475,9 +475,24 @@ func AddModel(a *app.App, s ModelSpec) (Added, Result, error) {
 	m := app.FromInfo(s.Name, info)
 	m.Engine = s.Engine
 	devices := s.Devices
-	if devices == 0 && info.Format == "tt-bundle" && info.Path != "" {
-		if b, berr := model.InspectTTBundle(info.Path); berr == nil && b.Devices > 0 {
-			devices = b.Devices
+	if info.Format == "tt-bundle" && info.Path != "" {
+		if b, berr := model.InspectTTBundle(info.Path); berr == nil {
+			if devices == 0 && b.Devices > 0 {
+				devices = b.Devices
+			}
+			if m.Origin == "" && b.WeightsRepo != "" {
+				cand := b.WeightsRepo
+				if b.WeightsRevision != "" {
+					cand = b.WeightsRepo + "@" + b.WeightsRevision
+				}
+				m.Origin = cand
+				if _, _, oerr := m.OriginRef(); oerr != nil {
+					m.Origin = b.WeightsRepo
+					if _, _, oerr2 := m.OriginRef(); oerr2 != nil {
+						m.Origin = ""
+					}
+				}
+			}
 		}
 	}
 	m.VRAMMiB, m.IdleUnload, m.MaxConcurrency, m.Devices = s.VRAMMiB, spec.Duration(s.IdleUnload), s.MaxConcurrency, devices

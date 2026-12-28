@@ -324,6 +324,11 @@ func (a *App) Offer(m config.Model) Offer {
 	if o.Context == 0 && m.Bench != nil {
 		o.Context = m.Bench.ContextLength
 	}
+	if o.Context == 0 && m.Format == "tt-bundle" {
+		if b, err := model.InspectTTBundle(paths.Expand(m.Source)); err == nil && b.MaxModelLen > 0 {
+			o.Context = b.MaxModelLen
+		}
+	}
 	if n, err := strconv.Atoi(m.Flags["parallel"]); err == nil && n > 0 {
 		o.Parallel = n
 	}

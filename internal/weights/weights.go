@@ -378,7 +378,7 @@ func cacheOrigin(abs string) *Origin {
 // weightExt reports whether name is a weight file.
 func weightExt(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".gguf", ".safetensors", ".bin", ".pt", ".pth":
+	case ".gguf", ".safetensors", ".bin", ".pt", ".pth", ".ttq":
 		return true
 	}
 	return false
@@ -452,6 +452,15 @@ func scan(src string) (source, error) {
 		if err != nil {
 			return s, fmt.Errorf("%s: %w", src, plain(err))
 		}
+		var bundle *model.TTBundleSummary
+		if model.IsTTBundleDir(abs) {
+			if b, berr := model.InspectTTBundle(abs); berr == nil {
+				bundle = b
+				if s.origin == nil && b.WeightsRepo != "" {
+					s.origin = &Origin{Repo: b.WeightsRepo, Revision: b.WeightsRevision}
+				}
+			}
+		}
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", src, plain(err))
@@ -471,6 +480,37 @@ func scan(src string) (source, error) {
 			}
 			return add(filepath.ToSlash(rel), path, weightExt(d.Name()))
 		})
+		if err == nil && bundle != nil {
+			hasWeight := false
+			for _, f := range s.files {
+				if f.weight {
+					hasWeight = true
+					break
+				}
+			}
+			if !hasWeight {
+				// Look for converted bare-metal/ttnn weight files (.ttq/.bin/...) in ttx's cache dir.
+				candidates := []string{filepath.Join(paths.Data(), "ttx", "cache", filepath.Base(abs))}
+				if bundle.Name != "" && bundle.Name != filepath.Base(abs) {
+					candidates = append(candidates, filepath.Join(paths.Data(), "ttx", "cache", bundle.Name))
+				}
+				for _, cdir := range candidates {
+					if cst, cerr := os.Stat(cdir); cerr == nil && cst.IsDir() {
+						_ = filepath.WalkDir(cdir, func(path string, d fs.DirEntry, werr error) error {
+							if werr != nil || d.IsDir() || !weightExt(d.Name()) {
+								return nil
+							}
+							rel, rerr := filepath.Rel(cdir, path)
+							if rerr != nil {
+								return nil
+							}
+							return add("cache/"+filepath.ToSlash(rel), path, true)
+						})
+						break
+					}
+				}
+			}
+		}
 		sort.Slice(s.files, func(i, j int) bool { return s.files[i].rel < s.files[j].rel })
 		return s, err
 	}
