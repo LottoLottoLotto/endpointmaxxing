@@ -743,6 +743,15 @@ func cmdDoctor() *command {
 					chips = append(chips, chip{Index: n, Lock: runtime.TT.LockPath(n), Held: runtime.TT.Held(n), Users: tenstorrent.Users(n)})
 				}
 				res["tenstorrent"] = chips
+				if len(chips) > 0 {
+					ttHost := tenstorrent.ProbeHost(runtime.TT, paths.Data())
+					res["tenstorrent_host"] = map[string]any{
+						"topology":    ttHost.Topology,
+						"arch":        ttHost.Arch,
+						"kmd_version": ttHost.KMDVersion,
+						"ready":       ttHost.Ready(),
+					}
+				}
 				findings := securityFindings(a)
 				res["security"] = findings
 				if gerr != nil {

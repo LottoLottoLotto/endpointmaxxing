@@ -474,7 +474,13 @@ func AddModel(a *app.App, s ModelSpec) (Added, Result, error) {
 	}
 	m := app.FromInfo(s.Name, info)
 	m.Engine = s.Engine
-	m.VRAMMiB, m.IdleUnload, m.MaxConcurrency, m.Devices = s.VRAMMiB, spec.Duration(s.IdleUnload), s.MaxConcurrency, s.Devices
+	devices := s.Devices
+	if devices == 0 && info.Format == "tt-bundle" && info.Path != "" {
+		if b, berr := model.InspectTTBundle(info.Path); berr == nil && b.Devices > 0 {
+			devices = b.Devices
+		}
+	}
+	m.VRAMMiB, m.IdleUnload, m.MaxConcurrency, m.Devices = s.VRAMMiB, spec.Duration(s.IdleUnload), s.MaxConcurrency, devices
 	if len(s.Vars) > 0 {
 		m.Vars = s.Vars
 	}

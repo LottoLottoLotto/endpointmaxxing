@@ -1,0 +1,74 @@
+spec: emx.engine/v1
+id: tt-bundle
+name: Tenstorrent Bundle (baremetal & ttnn)
+description: >-
+  Runs Tenstorrent bare-metal binary bundles (tt-bundle.yaml / qb2-baremetal, rapidtt, MK41, Strata)
+  and Hugging Face tt-model-manager bundles (tt_kernel_manifest.json v5.1/v6 ttnn) directly on
+  Tenstorrent chips with whole-chip locking and zero Docker/Python overhead for bare-metal engines.
+homepage: https://github.com/LottoLottoLotto/qb2-baremetal
+
+binary:
+  env: TTX_LAUNCH_SH
+  candidates: [bash]
+
+vars:
+  profile: default
+  cache: "{data}/ttx/cache/{name}"
+  weights: auto
+
+launch:
+  command:
+    - "{bin}"
+    - "{assets}/launch.sh"
+    - "{model_path}"
+    - --host
+    - "{host}"
+    - --port
+    - "{port}"
+    - --name
+    - "{name}"
+    - --cache
+    - "{cache}"
+    - --profile
+    - "{profile}"
+    - --weights
+    - "{weights}"
+    - "{pre_args}"
+  env:
+    TT_VISIBLE_DEVICES: "{devices}"
+    TTX_DEVICES: "{devices}"
+    TTX_DEVICE_COUNT: "{device_count}"
+    TTX_DATA_DIR: "{data}"
+  stop_signal: SIGTERM
+  stop_timeout: 45s
+  api_key_env: TTX_API_KEY
+  prepare:
+    - [mkdir, -p, "{cache}"]
+
+health:
+  path: /health
+  timeout: 45m
+
+context:
+  path: /v1/models
+  field: data.0.max_model_len
+
+accelerator:
+  kind: tenstorrent
+  devices: 1
+  lock: emx
+  reset_on_kill: true
+
+flags:
+  ctx: {env: {TTX_CTX: "{value}"}}
+  parallel: {env: {TTX_PARALLEL: "{value}"}}
+  quantization: {env: {TTX_PROFILE: "{value}"}}
+
+capabilities:
+  formats: [tt-bundle]
+  quantizations: ["*"]
+  apis: [chat, completions, responses, messages]
+  features: [tenstorrent, baremetal, ttnn, zero-docker]
+
+routing:
+  priority: {tt-bundle: 90}

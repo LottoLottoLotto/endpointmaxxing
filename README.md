@@ -65,6 +65,9 @@ Then check the setup:
 
 ```sh
 emx doctor
+ttx doctor                                   # Tenstorrent QuietBox / P150 bare-metal preflight
+ttx list                                     # bare-metal & ttnn bundles that fit this box
+ttx run nemochonk-nano-95b                   # pull, register in emx, and serve on 4x Blackhole
 ```
 
 ## Quick start

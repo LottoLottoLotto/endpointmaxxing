@@ -152,6 +152,9 @@ func inspectGGUF(source, path string) (*Info, error) {
 var shardRe = regexp.MustCompile(`^(.*)-\d{5}-of-(\d{5})\.gguf$`)
 
 func inspectDir(source, dir string) (*Info, error) {
+	if IsTTBundleDir(dir) {
+		return inspectTTBundle(source, dir)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err == nil {
 		return inspectCheckpoint(source, dir, dir)
 	}

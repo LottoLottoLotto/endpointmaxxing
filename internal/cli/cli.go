@@ -202,6 +202,7 @@ func commands() []*command {
 		cmdEngine(), aliasOf("engines", "list engines", engineListCmd()),
 		cmdUsage(), cmdRequests(), cmdReport(), cmdFlagged(), cmdErrorStats(), cmdPolicy(), cmdEvents(), cmdSamples(), cmdPrune(), cmdAudit(),
 		cmdKey(), cmdTeam(), cmdPrice(), cmdAlias(), cmdReload(), cmdMesh(), cmdBackup(), cmdBench(), cmdService(),
+		cmdTT(),
 		cmdFlags(), cmdDoctor(), cmdVersion(), cmdCommands(),
 	}
 }
@@ -286,6 +287,7 @@ func execute(e *env, args []string) error {
 
 // Main runs the CLI and returns the exit code.
 func Main(args []string) int {
+	setSelfEnv()
 	e := &env{ctx: context.Background(), stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin, owner: "cli"}
 	defer e.close()
 	var rest []string

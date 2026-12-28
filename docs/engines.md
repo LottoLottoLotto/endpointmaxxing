@@ -16,6 +16,7 @@ describes how Tenstorrent accelerators are handled.
 | `sglang` | safetensors (gguf at low priority) | entry point is a python that can import sglang |
 | `strata` | strata-config | the model is the `strata-<model>.json` that Strata's setup writes; a Tenstorrent build sets `engines.strata.accelerator: {kind: tenstorrent, lock: engine}` |
 | `hyperflare` | flare-core | NVIDIA's [Hyperflare](https://github.com/NVIDIA/hyperflare-inference) `flare` executable on SM120/SM121 GPUs; the model is a prepared runtime core (see below) |
+| `tt-bundle` | tt-bundle | runs Tenstorrent bare-metal binary bundles (`tt-bundle.yaml`: `qb2-baremetal`, `rapidtt`, `MK41`, `Strata`) and Hugging Face `tt-model-manager` (`tt_kernel_manifest.json` v5.1/v6 `ttnn`) bundles directly with whole-chip locks (`ttx` / `emx tt`) |
 | `tt-vllm` | safetensors (opt-in with `--engine tt-vllm`) | tt-metal vLLM in docker, one image per model (`--var image=...`), whole Tenstorrent chips |
 | `tt-multihost` | safetensors, bf16 (opt-in with `--engine tt-multihost`) | one tt-metal container keeps several `tt_transformers` models loaded on its chips; its server ships with emx (`engine set tt-multihost --var image=... --var models=...`) |
 
