@@ -202,7 +202,7 @@ func commands() []*command {
 		cmdEngine(), aliasOf("engines", "list engines", engineListCmd()), cmdDetect(), cmdEndpoint(),
 		cmdUsage(), cmdRequests(), cmdReport(), cmdFlagged(), cmdErrorStats(), cmdPolicy(), cmdEvents(), cmdSamples(), cmdPrune(), cmdAudit(),
 		cmdKey(), cmdTeam(), cmdPrice(), cmdAlias(), cmdMail(), cmdReload(), cmdMesh(), cmdBackup(), cmdBench(), cmdService(),
-		cmdFlags(), cmdDoctor(), cmdVersion(), cmdCommands(),
+		cmdFlags(), cmdDoctor(), cmdUpdate(), cmdVersion(), cmdCommands(),
 	}
 }
 
