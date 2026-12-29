@@ -93,6 +93,8 @@ type Gateway struct {
 	endpoints endpointCache
 	// routes remembers what each replica served, for cache-aware routing (cacheroute.go).
 	routes cacheRoutes
+	// mail supervises the optional `mmx serve` AMail daemon (mail.go).
+	mail mailSupervisor
 	// sampleErr is the last GPU listing error the sampler logged (only the sampler goroutine uses it).
 	sampleErr string
 
@@ -197,6 +199,7 @@ func (g *Gateway) logRequest(r *store.Request) {
 
 // Close flushes pending usage records.
 func (g *Gateway) Close() {
+	g.stopMailProcess()
 	g.recMu.Lock()
 	rec := g.rec
 	g.rec = nil
@@ -239,6 +242,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /emx/v1/mesh/state", g.meshOnly(g.meshStateOf))
 	mux.HandleFunc("GET /emx/v1/mesh/shared", g.meshOnly(g.meshShared))
 	mux.HandleFunc("POST /emx/v1/mesh/sync", g.meshOnly(g.meshSyncNow))
+	mux.HandleFunc("GET /emx/v1/mail", g.authed(roleRead, g.mgmtMailGet))
+	mux.HandleFunc("PUT /emx/v1/mail", g.settingsWrite(g.mgmtMailPut))
+	mux.HandleFunc("POST /emx/v1/mail/start", g.settingsWrite(g.mgmtMailToggle(true)))
+	mux.HandleFunc("POST /emx/v1/mail/stop", g.settingsWrite(g.mgmtMailToggle(false)))
+	mux.HandleFunc("POST /emx/v1/mail/restart", g.settingsWrite(g.mgmtMailRestart))
 	g.settingsRoutes(mux)
 	mux.Handle("GET /admin/", uiHandler())
 	mux.Handle("GET /admin", http.RedirectHandler("/admin/", http.StatusMovedPermanently))

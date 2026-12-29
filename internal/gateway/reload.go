@@ -153,6 +153,9 @@ func (g *Gateway) Reload() error {
 		changed := strings.Join(changedSections(before, after), ", ")
 		g.Log.Printf("config reloaded (changed: %s)", changed)
 		g.recordEvent("config_reloaded", "changed: "+changed)
+		if !reflect.DeepEqual(before.Mail, after.Mail) {
+			g.syncMail(true)
+		}
 	}
 	return nil
 }

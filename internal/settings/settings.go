@@ -572,6 +572,25 @@ func RemoveModels(names []string) (Result, error) {
 	return Result{Detail: "model rm " + strings.Join(names, ", ")}, nil
 }
 
+// ---- mail ----
+
+// SetMail validates and saves the AMail (mmx serve) configuration in config.yaml.
+func SetMail(m config.Mail) (Result, error) {
+	if err := m.Validate(); err != nil {
+		return Result{}, errs.Wrap(errs.Usage, err)
+	}
+	if _, err := config.Update(func(c *config.Config) error {
+		c.Mail = m
+		return nil
+	}); err != nil {
+		return Result{}, err
+	}
+	return Result{
+		Detail: fmt.Sprintf("mail: enabled=%t receptionist=%s answer=%s route=%s",
+			m.Enabled, dash(m.Receptionist), dash(m.Answer), dash(m.DefaultRoute)),
+	}, nil
+}
+
 // ---- data ----
 
 // EraseClient deletes every request record and stored body of one client. The admin trail records the

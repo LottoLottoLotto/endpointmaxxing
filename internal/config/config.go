@@ -49,6 +49,8 @@ type Config struct {
 	Mesh Mesh `yaml:"mesh,omitempty" json:"mesh,omitempty"`
 	// Endpoints are OpenAI-compatible servers emx did not start, routed to as they are (emx detect --add).
 	Endpoints []Endpoint `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	// Mail configures AMail (mmx serve) supervision and receptionist / inbox model routing.
+	Mail Mail `yaml:"mail,omitempty" json:"mail,omitempty"`
 }
 
 // Tenstorrent configures how emx shares Tenstorrent chips with other jobs.
@@ -298,7 +300,7 @@ func (c *Config) validate() error {
 	}
 	for _, check := range []func() error{c.Gateway.TLS.Validate, c.Pricing.validate, func() error { return validateTeams(c.Teams) },
 		c.Alerts.validate, func() error { return validateAliases(c.Aliases) }, c.Mesh.validate,
-		func() error { return validateEndpoints(c.Endpoints) }} {
+		func() error { return validateEndpoints(c.Endpoints) }, c.Mail.Validate} {
 		if err := check(); err != nil {
 			return fmt.Errorf("%s: %w", ConfigPath(), err)
 		}

@@ -820,7 +820,126 @@ async function mesh() {
   load();
 }
 
-const PAGES = { overview, models, mesh, requests, events, policy, access, config };
+// AMail: configure receptionist & inbox/answer models and supervise `mmx serve`.
+async function mail() {
+  const body = page('AMail', [refreshToggle(() => load())]);
+  const load = () => {
+    const gen = S.gen;
+    guarded(gen, body, async () => {
+      const data = await get('/emx/v1/mail');
+      const cfg = data.config || {};
+      const st = data.status || {};
+      const agents = data.agents || [];
+      const models = data.models || [];
+      const rerender = () => load();
+
+      const modelSelect = (current) => {
+        const opts = [el('option', { value: '' }, '(none)')];
+        const list = [...models];
+        if (current && !list.includes(current)) list.unshift(current);
+        for (const m of list) opts.push(el('option', { value: m, selected: m === current }, m));
+        return el('select', {}, opts);
+      };
+
+      const agentSelect = (current) => {
+        const opts = [el('option', { value: '' }, '(default)')];
+        const list = [...agents];
+        if (current && !list.includes(current)) list.unshift(current);
+        for (const a of list) opts.push(el('option', { value: a, selected: a === current }, a));
+        return el('select', {}, opts);
+      };
+
+      const routeSelect = (current) => el('select', {},
+        ['', 'notify', 'answer', 'escalate'].map((r) =>
+          el('option', { value: r, selected: r === (current || '') }, r || '(default: notify)')));
+
+      const statusBadge = st.running
+        ? pill('running (pid ' + st.pid + ')', 'ok')
+        : st.last_error
+          ? pill('error', 'err')
+          : cfg.enabled
+            ? pill('starting', 'warn')
+            : pill('stopped', '');
+
+      const recepSel = modelSelect(cfg.receptionist || '');
+      const answerSel = modelSelect(cfg.answer || '');
+      const routeSel = routeSelect(cfg.default_route || '');
+      const agentSel = agentSelect(cfg.agent || '');
+      const maxTokIn = el('input', { type: 'number', min: '0', value: cfg.max_tokens ? String(cfg.max_tokens) : '', placeholder: '1024' });
+      const sysPromptIn = el('input', { type: 'text', value: cfg.system_prompt || '', placeholder: 'You answer mail briefly and helpfully.' });
+      const thinkBox = el('input', { type: 'checkbox', checked: !!cfg.disable_thinking });
+      const enableBox = el('input', { type: 'checkbox', checked: !!cfg.enabled });
+
+      const saveForm = el('form', {
+        class: 'panel',
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          const payload = {
+            ...cfg,
+            enabled: enableBox.checked,
+            receptionist: recepSel.value,
+            answer: answerSel.value,
+            default_route: routeSel.value,
+            agent: agentSel.value,
+            system_prompt: sysPromptIn.value.trim(),
+            max_tokens: maxTokIn.value ? Number(maxTokIn.value) : 0,
+            disable_thinking: thinkBox.checked,
+          };
+          await change('PUT', '/emx/v1/mail', payload, 'Saved AMail configuration and synced mailbot.json', rerender);
+        },
+      }, [
+        el('h2', {}, 'Model routing (mailbot.json)'),
+        el('p', { class: 'muted' }, 'Pick which emx models handle AMail triage (receptionist) and replies (inbox/main). Saving updates mailbot.json and restarts mmx serve.'),
+        el('div', { class: 'fields' }, [
+          el('label', {}, 'Receptionist model (triage)', recepSel),
+          el('label', {}, 'Inbox / Answer model (main)', answerSel),
+          el('label', {}, 'Default contact route', routeSel),
+          el('label', {}, 'Local agent (--as)', agentSel),
+          el('label', {}, 'Answer max tokens', maxTokIn),
+          el('label', {}, 'Answer system prompt', sysPromptIn),
+        ]),
+        el('p', {}, [
+          el('label', {}, thinkBox, ' Disable thinking (recommended for Qwen3 / thinking models)'),
+          '   ',
+          el('label', {}, enableBox, ' Supervise mmx serve automatically'),
+        ]),
+        isAdmin() ? el('button', { type: 'submit' }, 'Save & apply') : null,
+      ]);
+
+      return [
+        el('div', { class: 'cards' }, [
+          el('div', { class: 'card' }, [el('div', { class: 'k' }, 'mmx serve'), el('div', { class: 'v' }, statusBadge)]),
+          el('div', { class: 'card' }, [el('div', { class: 'k' }, 'Receptionist'), el('div', { class: 'v' }, blank(cfg.receptionist))]),
+          el('div', { class: 'card' }, [el('div', { class: 'k' }, 'Inbox / Answer'), el('div', { class: 'v' }, blank(cfg.answer))]),
+          el('div', { class: 'card' }, [el('div', { class: 'k' }, 'Local agents'), el('div', { class: 'v' }, agents.length ? agents.join(', ') : blank(''))]),
+        ]),
+        st.last_error ? el('p', { class: 'error' }, 'Last error: ' + st.last_error) : null,
+        el('p', {}, [
+          !cfg.enabled ? adminAction('Start mmx serve', '', () => change('POST', '/emx/v1/mail/start', {}, 'Started mmx serve', rerender)) : null,
+          cfg.enabled ? adminAction('Restart mmx serve', '', () => change('POST', '/emx/v1/mail/restart', {}, 'Restarted mmx serve', rerender)) : null,
+          ' ',
+          cfg.enabled ? adminAction('Stop mmx serve', 'danger', () => change('POST', '/emx/v1/mail/stop', {}, 'Stopped mmx serve', rerender), 'Stop mmx serve?') : null,
+        ]),
+        saveForm,
+        el('h2', {}, 'Runtime details'),
+        table([{ h: 'Field', v: (r) => r[0] }, { h: 'Value', cls: 'wrap', v: (r) => r[1] }], [
+          ['mmx binary', blank(st.binary)],
+          ['MMX_HOME', blank(st.home)],
+          ['mailbot.json', blank(st.mailbot_path)],
+          ['Started at', st.started_at ? when(st.started_at) : '–'],
+          ['Restarts', String(st.restarts || 0)],
+        ]),
+        el('h2', {}, 'Recent mmx serve logs'),
+        st.logs && st.logs.length
+          ? el('pre', { class: 'json' }, st.logs.join('\n'))
+          : el('p', { class: 'muted' }, 'No mmx serve output yet.'),
+      ];
+    });
+  };
+  load();
+}
+
+const PAGES = { overview, models, mail, mesh, requests, events, policy, access, config };
 
 function route() {
   S.gen++;
