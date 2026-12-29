@@ -95,7 +95,7 @@ jobs:
           file="emx_${TAG#v}_${{ matrix.archive }}"
           grep " $file\$" checksums.txt | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -)
           case "$file" in
-            *.zip) unzip -q "$file"; bin=emx.exe ;;
+            *.zip) (command -v unzip >/dev/null && unzip -q "$file") || tar -xf "$file" || powershell -NoProfile -Command "Expand-Archive -Force -Path '$file' -DestinationPath ."; bin=emx.exe ;;
             *) tar -xzf "$file"; bin=emx ;;
           esac
           "./$bin" version | grep "$TAG"
