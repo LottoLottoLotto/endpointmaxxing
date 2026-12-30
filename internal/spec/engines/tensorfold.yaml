@@ -1,0 +1,52 @@
+spec: emx.engine/v1
+id: tensorfold
+name: TensorFold
+description: Standalone Zig LLM inference engine with native Metal, CUDA, and HIP kernels (no Python required).
+homepage: https://github.com/ashhart/TensorFold
+
+binary:
+  env: TENSORFOLD_BIN
+  candidates:
+    - tensorfold
+    - ~/.local/bin/tensorfold
+    - /opt/homebrew/bin/tensorfold
+    - "{data}/engines/tensorfold/bin/tensorfold"
+  version: [--version]
+
+install:
+  notes: Installs the signature-verified TensorFold release binary (or use `brew install ashhart/tensorfold/tensorfold` on macOS).
+  steps:
+    - 'V=1.5.1; curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh" && sh install.sh --version "$V" && rm -f install.sh'
+
+launch:
+  command: ["{bin}", serve, "{model}", --host, "{host}", --port, "{port}", --name, "{name}"]
+  stop_signal: SIGINT
+  stop_timeout: 30s
+  # The key travels in the environment, not on the command line.
+  api_key_env: TENSORFOLD_API_KEY
+
+health:
+  path: /health
+  timeout: 15m
+
+flags:
+  ctx: [--context, "{value}"]
+  gpus:
+    env: {CUDA_VISIBLE_DEVICES: "{value}", CUDA_DEVICE_ORDER: PCI_BUS_ID, HIP_VISIBLE_DEVICES: "{value}"}
+  tp: [--tp, "{value}"]
+  parallel: [--max-inflight, "{value}"]
+  kv_cache_type:
+    args: [--kv-cache, "{value}"]
+    values: {fp8: fp8, f16: f16, bf16: bf16}
+
+capabilities:
+  formats: [safetensors]
+  quantizations: [bf16, fp16, fp8, int8, int4, awq, gptq, mlx, tfq, mxfp4]
+  apis: [chat, completions, responses, messages]
+  features: [tensor-parallel, multi-gpu, vision, speculative, kv-quant, prefix-cache]
+
+routing:
+  priority: {safetensors: 70}
+
+# Weights plus KV cache and scratch buffers; placement learns the real footprint after the first run.
+memory: {mode: weights, factor: 1.15, overhead_mib: 1024}
