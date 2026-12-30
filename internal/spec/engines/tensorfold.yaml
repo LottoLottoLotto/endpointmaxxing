@@ -29,6 +29,14 @@ health:
   path: /health
   timeout: 15m
 
+context:
+  path: /v1/models
+  field: data.0.max_model_len
+
+slots:
+  path: /health
+  field: max_batch_size
+
 flags:
   ctx: [--context, "{value}"]
   gpus:
