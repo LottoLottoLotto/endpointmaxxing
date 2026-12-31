@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `emx.engine/v1` manifests (`files`, `extensions`, and optional nested
   `config` paths for HF metadata), allowing third-party engines to auto-detect
   and auto-route their own bundle/file formats without changes to `emx`.
+- Native Tundra (`alesha-pro/Tundra`) builtin engine: Ampere-first CUDA serving
+  of the configs its `configs/prepare.py` writes, recognized as their own
+  format (`tundra-config`) apart from the Strata configs they resemble, with
+  FROST3, FROST3.5 and FROST4 weights labelled as such. Benchmarks are
+  published under LocalMaxxing's `tundra` engine.
 - Native TensorFold (`ashhart/TensorFold`) builtin engine manifest with
   live-verified `context` and `slots` probes.
 - GPU placement on AMD and Apple hardware: discrete AMD GPUs from sysfs (in

@@ -104,7 +104,7 @@ emx usage --by model --since 7d
   error instead of silently ignoring it.
 - **Capability routing.** emx inspects each model: it reads GGUF
   metadata, checks a checkpoint's `config.json` for its quantization (GPTQ,
-  FP8, AWQ, MLX and others), and recognizes Strata configs and Hyperflare cores. It then picks the
+  FP8, AWQ, MLX and others), and recognizes Strata and Tundra configs and Hyperflare cores. It then picks the
   best installed engine that can load the model.
 - **Lifecycle management.** `run`, `ensure`, `ps`, `stop`, `logs` and
   `health` work for every engine. Each instance runs in its own session,

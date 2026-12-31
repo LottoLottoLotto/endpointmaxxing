@@ -15,6 +15,7 @@ describes how Tenstorrent accelerators are handled.
 | `vllm` | safetensors (gguf at low priority) | the venv's `bin/` is put on PATH (ninja for JIT kernels) |
 | `sglang` | safetensors (gguf at low priority) | entry point is a python that can import sglang |
 | `strata` | strata-config | the model is the `strata-<model>.json` that Strata's setup writes; a Tenstorrent build sets `engines.strata.accelerator: {kind: tenstorrent, lock: engine}` |
+| `tundra` | tundra-config | [Tundra](https://github.com/alesha-pro/Tundra) on RTX 30, A6000 and A100 GPUs, including its FROST quantizations; the model is the `<model>.json` that its `configs/prepare.py` writes |
 | `hyperflare` | flare-core | NVIDIA's [Hyperflare](https://github.com/NVIDIA/hyperflare-inference) `flare` executable on SM120/SM121 GPUs; the model is a prepared runtime core (see below) |
 | `tt-vllm` | safetensors (opt-in with `--engine tt-vllm`) | tt-metal vLLM in docker, one image per model (`--var image=...`), whole Tenstorrent chips |
 | `tt-multihost` | safetensors, bf16 (opt-in with `--engine tt-multihost`) | one tt-metal container keeps several `tt_transformers` models loaded on its chips; its server ships with emx (`engine set tt-multihost --var image=... --var models=...`) |
@@ -29,6 +30,7 @@ forwarded). How the engine receives it depends on its manifest
 | `vllm` | environment variable `VLLM_API_KEY` |
 | `llama.cpp`, `buun-llama-cpp` | environment variable `LLAMA_API_KEY` |
 | `strata` | environment variable `STRATA_API_KEY` |
+| `tundra` | environment variable `TUNDRA_API_KEY` |
 | `hyperflare` | environment variable `FLARE_API_KEY`. Flare reads its key only from a file, so the manifest starts it through bash, which hands the key to `--api-key-file` as a pipe (`<(...)`): it never lands on disk or the command line |
 | `tt-vllm` | environment variable `VLLM_API_KEY`, forwarded into the container by docker (`-e VLLM_API_KEY`) |
 | `sglang` | environment variable `SGLANG_API_KEY`. SGLang itself only takes the key as an argument, so the manifest starts it through one line of Python that reads the variable and hands the key to SGLang inside the process |

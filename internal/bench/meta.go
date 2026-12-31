@@ -49,6 +49,7 @@ var lmxEngineNames = map[string]string{
 	"tt-vllm":        "vllm",
 	"sglang":         "sglang",
 	"strata":         "strata",
+	"tundra":         "tundra",
 }
 
 var hfRepoRe = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*/[\w.-]+$`)
@@ -88,7 +89,7 @@ func Resolve(a *app.App, m config.Model, in *runtime.Instance) *Meta {
 	meta.EngineName = pick("engine_name", b.EngineName, name, "detected")
 	var version, repo, commit string
 	if en, err := a.Engine(in.Engine); err == nil && en.Installed() {
-		if in.Engine != "strata" { // lmx reads a Strata server's version from /props
+		if in.Engine != "strata" && in.Engine != "tundra" { // lmx reads these servers' version from /props
 			version = en.Version()
 		}
 		repo, commit = gitProvenance(filepath.Dir(en.Bin))

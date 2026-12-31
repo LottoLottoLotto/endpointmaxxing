@@ -117,7 +117,7 @@ detect:                          # optional: declarative on-disk detection for c
     config: [config.json, hf/config.json]  # optional HF config.json paths for arch/quant metadata
 
 capabilities:
-  formats: [gguf]                # built-in (gguf | safetensors | strata-config | flare-core), custom ids, or "*"
+  formats: [gguf]                # built-in (gguf | safetensors | strata-config | tundra-config | flare-core), custom ids, or "*"
   quantizations: ["*"]           # checkpoint quant methods accepted ("*" = any): config.json quant_method (fp8, gptq, awq, ...)
                                  # or "mlx" for MLX checkpoints; GGUF file types are not checked
   apis: [chat, completions]      # chat | completions | embeddings | responses | messages | rerank
@@ -139,7 +139,7 @@ memory:                          # GPU memory need, for placement (default: weig
 | --- | --- | --- |
 | `weights` | file size × `factor` ÷ GPUs + `overhead_mib` | engines that allocate what they load (llama.cpp) |
 | `fraction` | `--mem-fraction` (or `default_fraction`) × GPU size + `overhead_mib` | engines that preallocate a share (vLLM, SGLang) |
-| `exclusive` | the whole GPU; other emx instances on it are evicted | engines that fill free memory (Strata on CUDA, Hyperflare) |
+| `exclusive` | the whole GPU; other emx instances on it are evicted | engines that fill free memory (Strata on CUDA, Tundra, Hyperflare) |
 | `none` | nothing; placement is skipped | CPU-only builds, non-NVIDIA accelerators |
 
 After an instance becomes ready, emx measures its real GPU footprint.
@@ -177,7 +177,7 @@ process list would show it; it takes precedence over `flags.api_key`. It
 must be a valid environment variable name (`[A-Za-z_][A-Za-z0-9_]*`) and is
 not allowed in a multi-model host manifest. Of the builtin engines, `vllm`
 uses `VLLM_API_KEY`, `llama.cpp` and `buun-llama-cpp` use `LLAMA_API_KEY`,
-`strata` uses `STRATA_API_KEY`, and `tt-vllm` uses `VLLM_API_KEY` (its docker
+`strata` uses `STRATA_API_KEY`, `tundra` uses `TUNDRA_API_KEY`, and `tt-vllm` uses `VLLM_API_KEY` (its docker
 command has `-e VLLM_API_KEY`, which forwards the variable into the
 container without putting its value on a command line). `sglang` takes its key
 only as an argument, so its manifest launches it with a line of Python
@@ -196,7 +196,7 @@ instance the gateway requests `path` on the engine once and reads the number at
 context between parallel slots. The builtin `llama.cpp` and `buun-llama-cpp`
 read `/props` (`default_generation_settings.n_ctx`, split by `parallel`);
 `vllm` and `tt-vllm` read `max_model_len` from `/v1/models`, and so does
-`hyperflare`; `strata` reads `meta.n_ctx` there. An engine without `context`
+`hyperflare`; `strata` and `tundra` read `meta.n_ctx` there. An engine without `context`
 reports the registered `ctx`
 only.
 
@@ -204,8 +204,8 @@ only.
 which the gateway reports as `emx.concurrency` in `/v1/models`. Engines pick
 their own number when none is given at launch, so a running instance is asked
 (`path`, `field`); the builtin `llama.cpp` and `buun-llama-cpp` read
-`total_slots` from `/props`, and so does `strata` (whose stopped models report the
-`"parallel"` setting of their Strata config, one request at a time without it). An engine that always serves a fixed number says
+`total_slots` from `/props`, and so do `strata` and `tundra` (whose stopped models report the
+`"parallel"` setting of their config, one request at a time without it). An engine that always serves a fixed number says
 so with `count` (a single-user runtime: `slots: {count: 1}`). `hyperflare` reads
 `flare.max_concurrency` from `/v1/models`. Without `slots`,
 the registered `parallel` flag is reported, and nothing when it is not set.
@@ -213,7 +213,7 @@ the registered `parallel` flag is reported, and nothing when it is not set.
 `vision` works the same way for image input: the gateway requests `path` on a
 running instance and reads `field`, which is either true/false or a list of
 input kinds. The builtin `llama.cpp` and `buun-llama-cpp` read
-`modalities.vision` from `/props`; `strata` reads
+`modalities.vision` from `/props`; `strata` and `tundra` read
 `architecture.input_modalities` from `/v1/models`, and `hyperflare`
 `flare.input_modalities` there. For a model that is not
 running, and for engines without `vision`, the gateway looks at the model's

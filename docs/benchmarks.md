@@ -34,8 +34,8 @@ emx bench submit <id>...                    # upload recorded runs later
     registry;
   - the LocalMaxxing engine name from the engine (`llama.cpp`,
     `buun-llama-cpp` → llama.cpp, `vllm`/`tt-vllm` → vllm, `sglang`,
-    `strata`, else `custom`); the engine version from the manifest's version
-    command (a Strata server reports its own);
+    `strata`, `tundra`, else `custom`); the engine version from the manifest's version
+    command (a Strata or Tundra server reports its own);
   - the engine commit and repository from the git checkout holding the
     engine binary, naming the remote whose branches contain that commit. A
     commit on no remote branch is reported as a problem: LocalMaxxing

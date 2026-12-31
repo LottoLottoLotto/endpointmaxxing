@@ -1,0 +1,80 @@
+spec: emx.engine/v1
+id: tundra
+name: Tundra
+description: >-
+  Ampere-first (RTX 30, A6000, A100) CUDA engine, a Strata fork with its own FROST quantization. A model is
+  the <model>.json config that Tundra's configs/prepare.py writes; expert placement and drafting live there.
+homepage: https://github.com/alesha-pro/Tundra
+
+binary:
+  env: TUNDRA_BIN
+  # The launcher finds the rest of its installation next to itself, so this must be the real file, not a link.
+  candidates:
+    - "{data}/engines/tundra/bin/tundra"
+    - ~/tundra/bin/tundra
+    - ~/Tundra/bin/tundra
+    - tundra
+  version: [--version]
+
+install:
+  notes: >-
+    Installs the Linux x86_64 release (SHA-256 verified; RTX 30 / A6000) and the CUDA 12.8 libraries it
+    needs into the emx data dir. Then get a model there, e.g. `.venv/bin/python configs/prepare.py qwen4` (see Tundra's
+    README), and pass the config it writes to `emx model add`.
+  steps:
+    - mkdir -p "{data}/engines/tundra"
+    - >-
+      cd "{data}/engines/tundra" && F=tundra-0.3.0-linux-x86_64-cuda12.8.tar.gz &&
+      U=https://github.com/alesha-pro/Tundra/releases/download/v0.3.0 &&
+      curl -fsSLO "$U/$F" && curl -fsSL "$U/SHA256SUMS" | grep " $F\$" | sha256sum -c - && tar -xzf "$F" && rm -f "$F"
+    - python3 -m venv "{data}/engines/tundra/.venv"
+    # Tundra looks for the CUDA libraries in its virtualenv first; distributions often ship an older 12.x that lacks symbols it uses.
+    - '"{data}/engines/tundra/.venv/bin/pip" install -r "{data}/engines/tundra/requirements.txt" huggingface_hub "nvidia-cuda-runtime-cu12==12.8.*" "nvidia-cublas-cu12==12.8.*"'
+
+launch:
+  command: ["{bin}", serve, --config, "{model_path}", --host, "{host}", --port, "{port}", --no-update-check]
+  # Configs may name their files relative to the installation.
+  cwd: "{bin_dir}/.."
+  # The launcher runs `python3`: let it find the installation's virtualenv first.
+  env: {PATH: "{bin_dir}/../.venv/bin:{env.PATH}"}
+  stop_signal: SIGTERM
+  stop_timeout: 60s
+  # The key travels in the environment, not on the command line (the process list is readable by every user).
+  api_key_env: TUNDRA_API_KEY
+
+health:
+  path: /health
+  timeout: 20m
+
+# The context window, as the server reports it for the model it serves.
+context:
+  path: /v1/models
+  field: data.0.meta.n_ctx
+
+# Whether the loaded model takes images.
+vision:
+  path: /v1/models
+  field: data.0.architecture.input_modalities
+
+# How many requests decode together: 1 unless the config or --parallel says otherwise.
+slots:
+  path: /props
+  field: total_slots
+
+flags:
+  ctx: [--max-context, "{value}"]
+  gpus: [--gpu, "{value}"]
+  parallel: [--parallel, "{value}"]
+  kv_cache_type: [--kv-type, "{value}"]
+
+capabilities:
+  formats: [tundra-config]
+  quantizations: ["*"]
+  apis: [chat, completions, responses, messages]
+  features: [moe-offload, vision, speculative, kv-quant, prefix-cache, multi-gpu, lora]
+
+routing:
+  priority: {tundra-config: 100}
+
+# Tundra fills free VRAM with its expert cache: it needs whole GPUs.
+memory: {mode: exclusive}

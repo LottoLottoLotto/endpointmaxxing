@@ -7,7 +7,7 @@ import (
 )
 
 // DeclaredParallel returns how many requests the model at source is configured to serve at the same time,
-// when its own files decide that: a Strata config serves one request at a time unless it sets "parallel".
+// when its own files decide that: a Strata or Tundra config serves one request at a time unless it sets "parallel".
 // known is false for every other kind of model, where the engine's launch flags decide.
 func DeclaredParallel(source string) (n int, known bool) {
 	if !strings.HasSuffix(source, ".json") {
@@ -23,7 +23,7 @@ func DeclaredParallel(source string) (n int, known bool) {
 		Parallel any      `json:"parallel"`
 	}
 	if json.Unmarshal(data, &c) != nil || c.Exe == "" || len(c.Args) == 0 {
-		return 0, false // not a Strata config
+		return 0, false // not a Strata or Tundra config
 	}
 	if p, ok := c.Parallel.(float64); ok && p >= 2 && p == float64(int(p)) {
 		return int(p), true

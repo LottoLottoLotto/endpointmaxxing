@@ -24,7 +24,7 @@ const Version = "emx.engine/v1"
 // Known built-in model formats and APIs. Manifests may also declare custom
 // format identifiers (matching idRe) or "*" to accept any format.
 var (
-	Formats = []string{"gguf", "safetensors", "strata-config", "flare-core"}
+	Formats = []string{"gguf", "safetensors", "strata-config", "tundra-config", "flare-core"}
 	APIs    = map[string]string{
 		"chat":        "/v1/chat/completions",
 		"completions": "/v1/completions",

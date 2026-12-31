@@ -49,7 +49,7 @@ func MissingLocal(source string) bool {
 	return strataWeightsMissing(p)
 }
 
-// strataWeightsMissing reports whether path is a Strata config that names weight files (.gguf) which are
+// strataWeightsMissing reports whether path is a Strata or Tundra config that names weight files (.gguf) which are
 // gone: the config is only a pointer, and a model whose weights were deleted cannot start.
 func strataWeightsMissing(path string) bool {
 	if !strings.HasSuffix(path, ".json") {
@@ -90,7 +90,7 @@ type InspectOptions struct {
 }
 
 // Inspect identifies source: a .gguf file, a directory of GGUF shards or of a
-// Hugging Face checkpoint, a Strata config, a Hyperflare runtime core (a packed
+// Hugging Face checkpoint, a Strata or Tundra config, a Hyperflare runtime core (a packed
 // .safetensors file or a core directory), or a Hugging Face repo id.
 func Inspect(source string) (*Info, error) {
 	return InspectWith(source, InspectOptions{})
@@ -160,7 +160,7 @@ func inspect(source string, opts InspectOptions) (*Info, error) {
 	if opts.FallbackFormat != "" {
 		return &Info{Source: source, Path: abs, Ref: abs, Format: opts.FallbackFormat, Bytes: fileSize(abs)}, nil
 	}
-	return nil, fmt.Errorf("%s: unrecognized model file (want .gguf, a checkpoint directory, a strata-*.json config, a Hyperflare core or an org/name repo id)", source)
+	return nil, fmt.Errorf("%s: unrecognized model file (want .gguf, a checkpoint directory, a Strata or Tundra .json config, a Hyperflare core or an org/name repo id)", source)
 }
 
 func inspectGGUF(source, path string) (*Info, error) {
@@ -391,11 +391,38 @@ func inspectRepo(repo string) (*Info, error) {
 	return &Info{Source: repo, Ref: repo, Format: "safetensors"}, nil
 }
 
-// strataConfig is the part of a Strata strata-<model>.json routing needs.
+// strataConfig is the part of a Strata strata-<model>.json routing needs. Tundra, a Strata fork, writes its
+// configs in the same shape; the engine program they name (tundra, tundra-hy4, ...) tells them apart.
 type strataConfig struct {
 	Exe       string   `json:"exe"`
 	Args      []string `json:"args"`
+	Arch      string   `json:"arch"`
 	ModelName string   `json:"model_name"`
+}
+
+func (c *strataConfig) tundra() bool {
+	exe := strings.ToLower(c.Exe[strings.LastIndexAny(c.Exe, `/\`)+1:])
+	exe = strings.TrimSuffix(exe, ".exe")
+	return exe == "tundra" || strings.HasPrefix(exe, "tundra-")
+}
+
+// weightQuantRe finds the quantization in a GGUF file name, FROST (Tundra's own) included.
+var weightQuantRe = regexp.MustCompile(`(?i)(?:^|[-_.])(FROST\d(?:\.\d)?|I?Q\d(?:_[0-9A-Z]+)*|MXFP\d|BF16|F16)(?:$|[-_.])`)
+
+// weightsQuant is the quantization of the main weights: those of the first GGUF argument, which is the
+// model in every config Tundra writes (drafters, projectors and n-gram tables follow it).
+func (c *strataConfig) weightsQuant() string {
+	for _, arg := range c.Args {
+		if !strings.HasSuffix(strings.ToLower(arg), ".gguf") {
+			continue
+		}
+		name := arg[strings.LastIndexAny(arg, `/\`)+1:]
+		if m := weightQuantRe.FindStringSubmatch(name[:len(name)-len(".gguf")]); m != nil {
+			return strings.ToUpper(m[1])
+		}
+		return ""
+	}
+	return ""
 }
 
 func inspectStrata(source, path string) (*Info, error) {
@@ -408,7 +435,14 @@ func inspectStrata(source, path string) (*Info, error) {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
 	if c.Exe == "" || len(c.Args) == 0 {
-		return nil, fmt.Errorf("%s: JSON is not a Strata config (no exe/args)", source)
+		return nil, fmt.Errorf("%s: JSON is not a Strata or Tundra config (no exe/args)", source)
+	}
+	if c.tundra() {
+		arch := c.Arch
+		if arch == "" {
+			arch = c.ModelName
+		}
+		return &Info{Source: source, Path: path, Ref: path, Format: "tundra-config", Arch: arch, Quant: c.weightsQuant()}, nil
 	}
 	info := &Info{Source: source, Path: path, Ref: path, Format: "strata-config", Arch: "qwen3.8-flash-next"}
 	if i := strings.LastIndex(c.ModelName, "-"); i > 0 {
