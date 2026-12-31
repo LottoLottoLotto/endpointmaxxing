@@ -14,10 +14,10 @@ import (
 )
 
 type verifyOutput struct {
-	Model     string                     `json:"model"`
-	Verdict   string                     `json:"verdict"`
-	Targets   []verify.EndpointSnapshot  `json:"targets"`
-	Pairs     []verify.PairReport        `json:"pairs,omitempty"`
+	Model   string                    `json:"model"`
+	Verdict string                    `json:"verdict"`
+	Targets []verify.EndpointSnapshot `json:"targets"`
+	Pairs   []verify.PairReport       `json:"pairs,omitempty"`
 }
 
 func cmdVerify() *command {

@@ -52,13 +52,13 @@ type Manifest struct {
 	// Vision, when set, says how to learn whether the model a running engine serves takes images.
 	Vision *Vision `yaml:"vision,omitempty" json:"vision,omitempty"`
 	// Slots, when set, says how to learn how many requests a running engine works on at the same time.
-	Slots        *Slots             `yaml:"slots,omitempty" json:"slots,omitempty"`
+	Slots        *Slots                  `yaml:"slots,omitempty" json:"slots,omitempty"`
 	Flags        map[string]FlagMap      `yaml:"flags,omitempty" json:"flags,omitempty"`
 	Detect       map[string]FormatDetect `yaml:"detect,omitempty" json:"detect,omitempty"`
 	Capabilities Capabilities            `yaml:"capabilities" json:"capabilities"`
-	Routing      Routing            `yaml:"routing,omitempty" json:"routing,omitempty"`
-	Memory       Memory             `yaml:"memory,omitempty" json:"memory,omitempty"`
-	Accelerator  Accelerator        `yaml:"accelerator,omitempty" json:"accelerator,omitempty"`
+	Routing      Routing                 `yaml:"routing,omitempty" json:"routing,omitempty"`
+	Memory       Memory                  `yaml:"memory,omitempty" json:"memory,omitempty"`
+	Accelerator  Accelerator             `yaml:"accelerator,omitempty" json:"accelerator,omitempty"`
 	// Host, when set, makes the engine a multi-model host (see Host).
 	Host *Host `yaml:"host,omitempty" json:"host,omitempty"`
 

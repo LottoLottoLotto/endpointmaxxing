@@ -791,14 +791,14 @@ func (g *Gateway) meshTargetsWithEstimate(ctx context.Context, model, api string
 
 // routeCand is one machine that could serve a request.
 type routeCand struct {
-	name            string
-	busy, serves    int     // requests running and waiting; requests it works on at once
-	speed           float64 // measured decode tok/s (0: not measured)
-	prefillSpeed    float64 // measured prefill tok/s (0: not measured)
-	estPrompt       int     // estimated prompt tokens for service-time routing
-	estOut          int     // estimated output tokens for service-time routing
-	shared          int     // leading prompt chunks cached on this node (tie-break)
-	continued       int     // chunks of an earlier turn of this conversation held on this node
+	name         string
+	busy, serves int     // requests running and waiting; requests it works on at once
+	speed        float64 // measured decode tok/s (0: not measured)
+	prefillSpeed float64 // measured prefill tok/s (0: not measured)
+	estPrompt    int     // estimated prompt tokens for service-time routing
+	estOut       int     // estimated output tokens for service-time routing
+	shared       int     // leading prompt chunks cached on this node (tie-break)
+	continued    int     // chunks of an earlier turn of this conversation held on this node
 }
 
 // cost estimates relative completion time: when both prefill and decode speeds and token estimates are
