@@ -93,6 +93,10 @@ type Gateway struct {
 	endpoints endpointCache
 	// routes remembers what each replica served, for cache-aware routing (cacheroute.go).
 	routes cacheRoutes
+	// liveSpeeds tracks per-model EWMA prefill and decode tok/s for latency-aware mesh routing (speed.go).
+	liveSpeeds speedTracker
+	// canaries guards idle engines against silent SRAM/DRAM drift via a 1-probe golden canary (canary.go).
+	canaries canaryState
 	// mail supervises the optional `mmx serve` AMail daemon (mail.go).
 	mail mailSupervisor
 	// sampleErr is the last GPU listing error the sampler logged (only the sampler goroutine uses it).
@@ -463,7 +467,8 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		if lv.cfg.Gateway.CacheRouting {
 			meshChain = prompt.chain
 		}
-		cands, meshOutcome = g.meshTargets(r.Context(), req.Model, api, meshChain)
+		estPrompt, estOut := estimateServiceTokens(body)
+		cands, meshOutcome = g.meshTargetsWithEstimate(r.Context(), req.Model, api, meshChain, estPrompt, estOut)
 	}
 	forwarded := len(cands) > 0
 	if !forwarded {
@@ -799,6 +804,9 @@ func (g *Gateway) finish(rec *store.Request, mw *meteredWriter, in *runtime.Inst
 	if mw.keepBody {
 		rec.ResponseBody = mw.body.Bytes()
 		rec.BodyTruncated = rec.BodyTruncated || mw.truncated
+	}
+	if in != nil && in.Engine != meshEngine {
+		g.liveSpeeds.observe(rec)
 	}
 	g.logRequest(rec)
 }

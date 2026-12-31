@@ -211,7 +211,7 @@ func (t *Tracker) report(s source) (Report, []file) {
 		return Report{}, missing
 	}
 	if len(lines) == 0 {
-		return Report{Status: StatusError, Error: "no weight files (.gguf, .safetensors, .bin, .pt, .pth)"}, nil
+		return Report{Status: StatusError, Error: "no weight files (.gguf, .safetensors, .bin, .pt, .pth, .tensorbin, .q4q, .ttq, .glq, .inkq, .dgq)"}, nil
 	}
 	r.ID = weightsID(lines)
 	return r, nil
@@ -375,11 +375,11 @@ func cacheOrigin(abs string) *Origin {
 	return &Origin{Repo: m[1] + "/" + m[2], Revision: m[3]}
 }
 
-// weightExt reports whether name is a weight file. `.tensorbin` is tt-metal's serialized tensor: TT-native
-// releases ship their converted weights in it.
+// weightExt reports whether name is a weight file. `.tensorbin` is tt-metal's serialized tensor; `.q4q`,
+// `.ttq`, `.glq`, `.inkq` and `.dgq` are packed Tenstorrent Blackhole bare-metal weight containers.
 func weightExt(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".gguf", ".safetensors", ".bin", ".pt", ".pth", ".tensorbin":
+	case ".gguf", ".safetensors", ".bin", ".pt", ".pth", ".tensorbin", ".q4q", ".ttq", ".glq", ".inkq", ".dgq":
 		return true
 	}
 	return false

@@ -67,8 +67,10 @@ type servingState struct {
 	Active int      `json:"active"`
 	Queued int      `json:"queued"`
 	Serves int      `json:"serves"` // requests it works on at once (at least 1)
-	// Speed is the model's measured decode speed there (tok/s over the last 30 days; 0: not measured).
+	// Speed is the model's measured decode speed there (tok/s; 0: not measured).
 	Speed float64 `json:"speed,omitempty"`
+	// PrefillSpeed is the model's live EWMA prefill speed there (tok/s; 0: not measured).
+	PrefillSpeed float64 `json:"prefill_speed,omitempty"`
 }
 
 type meshUsage struct {
@@ -484,6 +486,7 @@ func (g *Gateway) meshStateOf(r *http.Request) (any, error) {
 		}
 		s.Serves = max(s.Serves, 1)
 		s.Speed, _ = e.EMX["decode_tok_per_sec"].(float64)
+		s.PrefillSpeed, _ = e.EMX["prefill_tok_per_sec"].(float64)
 		st.Serving[name] = s
 	}
 	sort.Slice(st.Models, func(i, j int) bool { return st.Models[i].ID < st.Models[j].ID })
@@ -630,6 +633,29 @@ func meshNodeKey(node, model string) string { return "meshnode:" + node + "/" + 
 // measured decode speed on each machine, so a fast GPU is preferred over a CPU that is just as idle. When a
 // machine has no measured speed yet, only the requests ahead per slot are compared.
 func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []uint64) ([]*runtime.Instance, string) {
+	return g.meshTargetsWithEstimate(ctx, model, api, chain, 0, 0)
+}
+
+func estimateServiceTokens(body []byte) (promptToks, outToks int) {
+	promptToks = max(16, len(body)/4)
+	outToks = 128
+	var m struct {
+		MaxTokens           int `json:"max_tokens"`
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+		MaxOutputTokens     int `json:"max_output_tokens"`
+	}
+	if json.Unmarshal(body, &m) == nil {
+		for _, v := range []int{m.MaxCompletionTokens, m.MaxTokens, m.MaxOutputTokens} {
+			if v > 0 {
+				outToks = min(v, 4096)
+				break
+			}
+		}
+	}
+	return promptToks, outToks
+}
+
+func (g *Gateway) meshTargetsWithEstimate(ctx context.Context, model, api string, chain []uint64, estPrompt, estOut int) ([]*runtime.Instance, string) {
 	if !g.meshCfg().Enabled() {
 		return nil, ""
 	}
@@ -646,7 +672,15 @@ func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []ui
 		g.activeMu.Lock()
 		sent := g.active[meshID(p.Name, model)] // forwarded since its last answer, or still in flight
 		g.activeMu.Unlock()
-		ready = append(ready, routeCand{name: p.Name, busy: max(s.Active+s.Queued, sent), serves: max(s.Serves, 1), speed: s.Speed})
+		ready = append(ready, routeCand{
+			name:         p.Name,
+			busy:         max(s.Active+s.Queued, sent),
+			serves:       max(s.Serves, 1),
+			speed:        s.Speed,
+			prefillSpeed: s.PrefillSpeed,
+			estPrompt:    estPrompt,
+			estOut:       estOut,
+		})
 	}
 	out := func(cs ...[]routeCand) []*runtime.Instance {
 		var ins []*runtime.Instance
@@ -662,7 +696,15 @@ func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []ui
 	var here routeCand
 	if hasLocal {
 		busy, slots := g.localBusy(ctx, model, localReady)
-		here = routeCand{busy: busy, serves: max(slots, 1), speed: g.localSpeed(model)}
+		_, pf := g.liveSpeeds.get(model)
+		here = routeCand{
+			busy:         busy,
+			serves:       max(slots, 1),
+			speed:        g.localSpeed(model),
+			prefillSpeed: pf,
+			estPrompt:    estPrompt,
+			estOut:       estOut,
+		}
 	}
 
 	// Cross-node KV-cache affinity when multiple ready nodes can serve this model.
@@ -730,7 +772,9 @@ func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []ui
 
 	if hasLocal {
 		sortCands(ready, here)
-		if len(ready) > 0 && ready[0].cost(useSpeed(ready, here)) < here.cost(useSpeed(ready, here)) {
+		bySp := useSpeed(ready, here)
+		byPf := bySp && usePrefillSpeed(ready, here)
+		if len(ready) > 0 && ready[0].cost(bySp, byPf) < here.cost(bySp, byPf) {
 			return out(ready), ""
 		}
 		return nil, ""
@@ -747,18 +791,29 @@ func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []ui
 
 // routeCand is one machine that could serve a request.
 type routeCand struct {
-	name         string
-	busy, serves int     // requests running and waiting; requests it works on at once
-	speed        float64 // measured decode tok/s (0: not measured)
-	shared       int     // leading prompt chunks cached on this node (tie-break)
-	continued    int     // chunks of an earlier turn of this conversation held on this node
+	name            string
+	busy, serves    int     // requests running and waiting; requests it works on at once
+	speed           float64 // measured decode tok/s (0: not measured)
+	prefillSpeed    float64 // measured prefill tok/s (0: not measured)
+	estPrompt       int     // estimated prompt tokens for service-time routing
+	estOut          int     // estimated output tokens for service-time routing
+	shared          int     // leading prompt chunks cached on this node (tie-break)
+	continued       int     // chunks of an earlier turn of this conversation held on this node
 }
 
-// cost is how long the request would take there, relatively: rounds of requests ahead (this one included)
-// over the speed; or, without speeds, the requests ahead per slot.
-func (c routeCand) cost(bySpeed bool) float64 {
+// cost estimates relative completion time: when both prefill and decode speeds and token estimates are
+// available, computes rounds * (estPrompt/prefillSpeed + estOut/speed) in seconds; when only decode speeds
+// are known, rounds / speed; otherwise requests ahead per slot.
+func (c routeCand) cost(bySpeed, byPrefill bool) float64 {
 	if bySpeed {
-		return float64(c.busy/c.serves+1) / c.speed
+		rounds := float64(c.busy/c.serves + 1)
+		if byPrefill && c.estOut > 0 && c.estPrompt > 0 {
+			return rounds * (float64(c.estPrompt)/c.prefillSpeed + float64(c.estOut)/c.speed)
+		}
+		if c.estOut > 0 {
+			return rounds * (float64(c.estOut) / c.speed)
+		}
+		return rounds / c.speed
 	}
 	return float64(c.busy) / float64(c.serves)
 }
@@ -773,10 +828,20 @@ func useSpeed(cs []routeCand, more ...routeCand) bool {
 	return true
 }
 
+func usePrefillSpeed(cs []routeCand, more ...routeCand) bool {
+	for _, c := range append(append([]routeCand{}, cs...), more...) {
+		if c.prefillSpeed <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func sortCands(cs []routeCand, more ...routeCand) {
 	bySpeed := useSpeed(cs, more...)
+	byPrefill := bySpeed && usePrefillSpeed(cs, more...)
 	sort.SliceStable(cs, func(i, j int) bool {
-		ca, cb := cs[i].cost(bySpeed), cs[j].cost(bySpeed)
+		ca, cb := cs[i].cost(bySpeed, byPrefill), cs[j].cost(bySpeed, byPrefill)
 		if ca != cb {
 			return ca < cb
 		}
@@ -818,9 +883,11 @@ func (g *Gateway) localBusy(ctx context.Context, model string, ins []*runtime.In
 	return busy + g.lim.queued()[model], max(slots, 1)
 }
 
-// localSpeed is model's measured decode speed here over the last 30 days (0 when not measured), refreshed
-// once a minute.
+// localSpeed returns model's live EWMA decode speed first, falling back to the 30-day SQLite baseline.
 func (g *Gateway) localSpeed(model string) float64 {
+	if dec, _ := g.liveSpeeds.get(model); dec > 0 {
+		return dec
+	}
 	g.mesh.mu.Lock()
 	defer g.mesh.mu.Unlock()
 	if time.Since(g.mesh.speedAt) > time.Minute {

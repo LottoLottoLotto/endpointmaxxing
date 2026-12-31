@@ -254,3 +254,25 @@ func TestUnreadableFileIsAnError(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestTenstorrentBaremetalWeightExtensions(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "qwen4-bundle")
+	write(t, filepath.Join(bundle, "bundle.json"), `{"spec":"ttx.bundle/v1","name":"qwen4"}`)
+	write(t, filepath.Join(bundle, "weights", "qwen4_40L_bfp4.q4q"), "tenstorrent-bfp4-weights")
+	write(t, filepath.Join(bundle, "weights", "qwen4_dflash2.ttq"), "tenstorrent-dflash-weights")
+	tr := New("")
+	rep := ready(t, tr, bundle)
+	if rep.ID == "" {
+		t.Fatalf("expected non-empty weights ID for .q4q/.ttq bundle: %+v", rep)
+	}
+	weightCount := 0
+	for _, f := range rep.Files {
+		if f.Weight {
+			weightCount++
+		}
+	}
+	if weightCount != 2 {
+		t.Fatalf("expected 2 weight files (.q4q, .ttq), got %d in %+v", weightCount, rep.Files)
+	}
+}

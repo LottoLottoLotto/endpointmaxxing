@@ -643,6 +643,8 @@ func (g *Gateway) healthCheck() {
 		case ok && wasUnhealthy:
 			g.Log.Printf("%s healthy again", in.ID)
 			runtime.RecordEvent("healthy", in, "")
+		case ok && in.ReadyAt != nil && time.Since(*in.ReadyAt) >= time.Minute:
+			g.maybeCheckCanary(in)
 		case becameUnhealthy:
 			g.Log.Printf("%s failed %d health checks: no longer routed", in.ID, unhealthyAfter)
 			runtime.RecordEvent("unhealthy", in, fmt.Sprintf("%d consecutive failed health checks", unhealthyAfter))

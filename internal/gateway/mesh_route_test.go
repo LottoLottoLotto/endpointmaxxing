@@ -152,3 +152,29 @@ func TestSharedSettingPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestHeterogeneousServiceTimeAndLiveEWMASpeed(t *testing.T) {
+	// Node A has faster decode (120 tok/s) but slow prefill (300 tok/s);
+	// Node B has slightly slower decode (100 tok/s) but fast prefill (3000 tok/s).
+	// On a 3000-token prompt + 32-token answer:
+	//   A = 3000/300 + 32/120 = 10.27s
+	//   B = 3000/3000 + 32/100 = 1.32s -> B wins!
+	nodeA := routeCand{name: "slow-pf", busy: 0, serves: 1, speed: 120, prefillSpeed: 300, estPrompt: 3000, estOut: 32}
+	nodeB := routeCand{name: "fast-pf", busy: 0, serves: 1, speed: 100, prefillSpeed: 3000, estPrompt: 3000, estOut: 32}
+	cs := []routeCand{nodeA, nodeB}
+	sortCands(cs)
+	if cs[0].name != "fast-pf" {
+		t.Fatalf("expected fast-pf to win on 3000-tok prompt + short gen, got %s", cs[0].name)
+	}
+
+	// On a short 32-token prompt + 1024-token generation:
+	//   A = 32/300 + 1024/120 = 8.64s
+	//   B = 32/3000 + 1024/100 = 10.25s -> A wins!
+	nodeA.estPrompt, nodeA.estOut = 32, 1024
+	nodeB.estPrompt, nodeB.estOut = 32, 1024
+	cs = []routeCand{nodeB, nodeA}
+	sortCands(cs)
+	if cs[0].name != "slow-pf" {
+		t.Fatalf("expected faster decoder slow-pf to win on 1024-tok generation, got %s", cs[0].name)
+	}
+}

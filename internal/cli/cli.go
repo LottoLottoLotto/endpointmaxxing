@@ -48,7 +48,8 @@ type env struct {
 	// stdin is nil when commands must not read it (MCP).
 	stdin io.Reader
 	// owner tags instances this invocation starts ("cli" or "mcp").
-	owner string
+	owner     string
+	wroteJSON bool
 
 	a *app.App
 }
@@ -79,6 +80,7 @@ func (e *env) close() {
 // out prints v as JSON in --json mode, else calls human.
 func (e *env) out(v any, human func(w io.Writer)) error {
 	if e.json || human == nil {
+		e.wroteJSON = true
 		enc := json.NewEncoder(e.stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)
@@ -201,7 +203,7 @@ func commands() []*command {
 		cmdRoute(), cmdModel(), aliasOf("models", "list registered models", modelListCmd()),
 		cmdEngine(), aliasOf("engines", "list engines", engineListCmd()), cmdDetect(), cmdEndpoint(),
 		cmdUsage(), cmdRequests(), cmdReport(), cmdFlagged(), cmdErrorStats(), cmdPolicy(), cmdEvents(), cmdSamples(), cmdPrune(), cmdAudit(),
-		cmdKey(), cmdTeam(), cmdPrice(), cmdAlias(), cmdMail(), cmdReload(), cmdMesh(), cmdBackup(), cmdBench(), cmdService(),
+		cmdKey(), cmdTeam(), cmdPrice(), cmdAlias(), cmdMail(), cmdReload(), cmdMesh(), cmdVerify(), cmdBackup(), cmdBench(), cmdService(),
 		cmdFlags(), cmdDoctor(), cmdUpdate(), cmdVersion(), cmdCommands(),
 	}
 }
@@ -314,7 +316,9 @@ func Main(args []string) int {
 	}
 	code := errs.CodeOf(err)
 	if e.json {
-		json.NewEncoder(e.stdout).Encode(map[string]string{"error": err.Error(), "code": string(code)})
+		if !e.wroteJSON {
+			json.NewEncoder(e.stdout).Encode(map[string]string{"error": err.Error(), "code": string(code)})
+		}
 	} else {
 		e.warn("%v", err)
 		if code == errs.Usage {

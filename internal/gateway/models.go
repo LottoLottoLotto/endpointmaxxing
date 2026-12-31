@@ -379,26 +379,32 @@ func concurrency(parallel, limit, active, queued int) map[string]any {
 // historyWindow is how far back measured speed is taken from.
 const historyWindow = 30 * 24 * time.Hour
 
-// addHistory adds what the usage database knows about each model: how long its last load took and the
-// decode speed measured over real requests in the last 30 days.
+// addHistory adds what the usage database and live EWMA tracker know about each model: how long its last
+// load took and the prefill/decode speeds measured over real requests.
 func (g *Gateway) addHistory(byName map[string]*modelEntry) {
-	if !g.App.Config().Logging.Enabled {
-		return
-	}
-	db, err := g.App.DB()
-	if err != nil {
-		return
-	}
-	if rows, err := db.Usage("model", store.Filter{Since: time.Now().Add(-historyWindow)}); err == nil {
-		for _, row := range rows {
-			if e := byName[row.Key]; e != nil && row.DecodeTokPerSec != nil && *row.DecodeTokPerSec > 0 {
-				e.EMX["decode_tok_per_sec"] = float64(int(*row.DecodeTokPerSec*10+0.5)) / 10
+	if g.App.Config().Logging.Enabled {
+		if db, err := g.App.DB(); err == nil {
+			if rows, err := db.Usage("model", store.Filter{Since: time.Now().Add(-historyWindow)}); err == nil {
+				for _, row := range rows {
+					if e := byName[row.Key]; e != nil && row.DecodeTokPerSec != nil && *row.DecodeTokPerSec > 0 {
+						e.EMX["decode_tok_per_sec"] = float64(int(*row.DecodeTokPerSec*10+0.5)) / 10
+					}
+				}
+			}
+			for name, e := range byName {
+				if d, err := db.LastLoad(name); err == nil && d > 0 {
+					e.EMX["load_seconds"] = float64(int(d.Seconds()*10+0.5)) / 10
+				}
 			}
 		}
 	}
 	for name, e := range byName {
-		if d, err := db.LastLoad(name); err == nil && d > 0 {
-			e.EMX["load_seconds"] = float64(int(d.Seconds()*10+0.5)) / 10
+		dec, pf := g.liveSpeeds.get(name)
+		if dec > 0 {
+			e.EMX["decode_tok_per_sec"] = float64(int(dec*10+0.5)) / 10
+		}
+		if pf > 0 {
+			e.EMX["prefill_tok_per_sec"] = float64(int(pf*10+0.5)) / 10
 		}
 	}
 }
