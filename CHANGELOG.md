@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Custom model formats, wildcard `"*"` formats, and declarative `detect:` rules
+  in `emx.engine/v1` manifests (`files`, `extensions`, and optional nested
+  `config` paths for HF metadata), allowing third-party engines to auto-detect
+  and auto-route their own bundle/file formats without changes to `emx`.
+- Native TensorFold (`ashhart/TensorFold`) builtin engine manifest with
+  live-verified `context` and `slots` probes.
 - GPU placement on AMD and Apple hardware: discrete AMD GPUs from sysfs (in
   HIP's order, passed as `HIP_VISIBLE_DEVICES` to vLLM, SGLang and llama.cpp),
   the unified pool of an AMD APU (Strix Halo and others: VRAM carve-out plus
