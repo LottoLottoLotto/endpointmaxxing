@@ -524,7 +524,24 @@ func (a *App) Plan(t *Target, o LaunchOpts) (*runtime.Plan, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	for _, path := range plan.MissingPaths() {
+		plan.Warnings = append(plan.Warnings, path+" does not exist")
+	}
 	return plan, id, nil
+}
+
+// MissingPaths returns the files and directories that a launch of the registered model m would use, its own
+// aside, and that do not exist. Nil when it cannot be planned: Offer says why.
+func (a *App) MissingPaths(m config.Model) []string {
+	t, err := a.ResolveModel(m.Name)
+	if err != nil {
+		return nil
+	}
+	plan, _, err := a.Plan(t, LaunchOpts{Engine: m.Engine, Port: 1, Lenient: true})
+	if err != nil {
+		return nil
+	}
+	return plan.MissingPaths()
 }
 
 // Launch places (unless forced), plans and starts t. Placement and start happen

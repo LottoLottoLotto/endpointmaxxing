@@ -62,11 +62,13 @@ func modelListCmd() *command {
 					Context     int    `json:"context,omitempty"`
 					Parallel    int    `json:"parallel,omitempty"`
 					Unavailable string `json:"unavailable,omitempty"`
+					// MissingPaths does not hide the model from clients: the engine may do without them.
+					MissingPaths []string `json:"missing_paths,omitempty"`
 				}
 				var list []listed
 				for _, m := range a.RegisteredModels() {
 					o := a.Offer(m)
-					list = append(list, listed{m.Redacted(), o.Context, o.Parallel, o.Unavailable})
+					list = append(list, listed{m.Redacted(), o.Context, o.Parallel, o.Unavailable, a.MissingPaths(m)})
 				}
 				return e.out(list, func(w io.Writer) {
 					if len(list) == 0 {
@@ -84,6 +86,8 @@ func modelListCmd() *command {
 						}
 						if m.Unavailable != "" {
 							status = m.Unavailable
+						} else if len(m.MissingPaths) > 0 {
+							status = "missing " + strings.Join(m.MissingPaths, ", ")
 						}
 						rows[i] = []string{m.Name, m.Format, dash(m.Arch), dash(m.Quant), dash(m.Model.Engine), ctx, par, status, m.Source}
 					}
@@ -686,7 +690,7 @@ func cmdFlags() *command {
 // ---- doctor ----
 
 func cmdDoctor() *command {
-	return &command{name: "doctor", summary: "check engines, GPUs, config, the usage database and security settings", tool: true,
+	return &command{name: "doctor", summary: "check engines, models, GPUs, config, the usage database and security settings", tool: true,
 		build: func(fs *flag.FlagSet) action {
 			return func(e *env, pos, _ []string) error {
 				if err := wantArgs("doctor", pos, 0, 0); err != nil {
@@ -719,10 +723,21 @@ func cmdDoctor() *command {
 					Name   string `json:"name"`
 					Source string `json:"source"`
 				}
-				missing := []missingModel{}
+				type brokenModel struct {
+					Name   string `json:"name"`
+					Reason string `json:"reason"`
+				}
+				missing, broken := []missingModel{}, []brokenModel{}
 				for _, m := range a.RegisteredModels() {
 					if model.MissingLocal(m.Source) {
 						missing = append(missing, missingModel{m.Name, m.Source})
+						continue
+					}
+					if o := a.Offer(m); o.Unavailable != "" {
+						broken = append(broken, brokenModel{m.Name, o.Unavailable})
+					}
+					for _, p := range a.MissingPaths(m) {
+						broken = append(broken, brokenModel{m.Name, p + " does not exist"})
 					}
 				}
 				res := map[string]any{
@@ -730,7 +745,7 @@ func cmdDoctor() *command {
 					"paths": map[string]string{"config": config.ConfigPath(), "models": config.ModelsPath(), "engines": config.EnginesDir(),
 						"state": paths.State(), "data": paths.Data(), "usage_db": store.Path()},
 					"gpus": gs, "engines": engines, "manifest_errors": manifestErrs, "models": len(a.RegisteredModels()),
-					"missing_models": missing, "usage_db": dbStatus, "logging": a.Config().Logging,
+					"missing_models": missing, "broken_models": broken, "usage_db": dbStatus, "logging": a.Config().Logging,
 				}
 				type chip struct {
 					Index int    `json:"index"`
@@ -789,6 +804,9 @@ func cmdDoctor() *command {
 					fmt.Fprintf(w, "\n%d registered model(s)\n", len(a.RegisteredModels()))
 					for _, m := range missing {
 						fmt.Fprintf(w, "missing  %s: %s does not exist (restore it, or emx model rm %s)\n", m.Name, m.Source, m.Name)
+					}
+					for _, m := range broken {
+						fmt.Fprintf(w, "broken   %s: %s\n", m.Name, m.Reason)
 					}
 					printFindings(w, findings)
 				})

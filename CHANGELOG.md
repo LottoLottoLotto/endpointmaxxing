@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `emx doctor` and `emx model list` name the files and directories that a launch
+  would use and that do not exist: weights passed as an engine argument, bind
+  mounts of a container, paths in `vars`. `emx run` warns about them. `emx
+  doctor` also lists models that no installed engine serves.
 - Cross-node KV-cache affinity in mesh routing (`gateway.cache_routing`):
   continuations of a conversation stick to the mesh node (local or peer) whose
   prefix cache holds the previous turn while it has a free slot, spilling to
