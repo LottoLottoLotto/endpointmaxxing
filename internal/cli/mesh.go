@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/errs"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/gateway"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/store"
@@ -23,7 +24,26 @@ import (
 
 func cmdMesh() *command {
 	return &command{name: "mesh", summary: "the machines of this gateway's mesh: status, instances, starting and stopping models anywhere, usage of all",
-		sub: []*command{meshStatusCmd(), meshPsCmd(), meshRunCmd(), meshStopCmd(), meshUsageCmd()}}
+		sub: []*command{meshStatusCmd(), meshPsCmd(), meshRunCmd(), meshStopCmd(), meshUsageCmd(), meshPromoteCmd()}}
+}
+
+func meshPromoteCmd() *command {
+	return &command{name: "promote", summary: "promote this follower node to primary for keys, teams, prices and aliases (failover when the primary is down)", tool: true, host: true,
+		build: func(fs *flag.FlagSet) action {
+			return func(e *env, pos, _ []string) error {
+				if err := wantArgs("mesh promote", pos, 0, 0); err != nil {
+					return err
+				}
+				oldPrimary, node, err := config.Promote()
+				if err != nil {
+					return errs.Wrap(errs.Usage, err)
+				}
+				e.recordAdmin(fmt.Sprintf("mesh promote %s (was %s)", node, oldPrimary))
+				return e.out(map[string]any{"node": node, "previous_primary": oldPrimary}, func(w io.Writer) {
+					fmt.Fprintf(w, "promoted %s to mesh primary (was %s); point other peers' mesh.keys_from to %s\n", node, oldPrimary, node)
+				})
+			}
+		}}
 }
 
 // gatewayJSON calls the local gateway's API and decodes its answer into out.

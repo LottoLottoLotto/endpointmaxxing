@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -88,7 +89,11 @@ func (g *Gateway) live() *live {
 
 func configStamps() map[string]fileStamp {
 	out := map[string]fileStamp{}
-	for _, f := range []string{config.ConfigPath(), config.ModelsPath(), config.SharedPath()} {
+	files := []string{config.ConfigPath(), config.ModelsPath(), config.SharedPath()}
+	if manifests, err := filepath.Glob(filepath.Join(config.EnginesDir(), "*.yaml")); err == nil {
+		files = append(files, manifests...)
+	}
+	for _, f := range files {
 		if st, err := os.Stat(f); err == nil {
 			out[f] = fileStamp{st.ModTime(), st.Size()}
 		}
@@ -173,19 +178,10 @@ func changedSections(a, b *config.Config) []string {
 	return out
 }
 
-// watchConfig reloads when config.yaml or models.yaml change on disk (checked every interval).
+// watchConfig reloads when config.yaml, models.yaml, mesh-shared.yaml, or
+// engine manifests change on disk (checked every interval).
 func (g *Gateway) watchConfig(ctx context.Context, interval time.Duration) {
-	files := []string{config.ConfigPath(), config.ModelsPath(), config.SharedPath()}
-	stamp := func() map[string]fileStamp {
-		out := map[string]fileStamp{}
-		for _, f := range files {
-			if st, err := os.Stat(f); err == nil {
-				out[f] = fileStamp{st.ModTime(), st.Size()}
-			}
-		}
-		return out
-	}
-	last := stamp()
+	last := configStamps()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -194,12 +190,8 @@ func (g *Gateway) watchConfig(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 		}
-		now := stamp()
-		changed := len(now) != len(last)
-		for f, s := range now {
-			changed = changed || last[f] != s
-		}
-		if changed {
+		now := configStamps()
+		if stampsDiffer(last, now) {
 			last = now
 			g.Reload()
 		}

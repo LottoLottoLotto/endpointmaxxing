@@ -60,3 +60,47 @@ func TestFollowerSeesTheCopyButNeverSavesIt(t *testing.T) {
 		t.Fatalf("ManagedElsewhere: %v", err)
 	}
 }
+
+func TestMeshPromote(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := Update(func(c *Config) error {
+		c.Mesh = Mesh{
+			Node:       "node-b",
+			SecretFile: "mesh.key",
+			KeysFrom:   "node-a",
+			Peers:      []MeshPeer{{Name: "node-a", URL: "https://a.example:7777"}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveShared(Shared{
+		Teams:   []Team{{Name: "ml", TokensPerDay: 1000}},
+		Aliases: map[string]string{"fast": "qwen3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldPrimary, node, err := Promote()
+	if err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	if oldPrimary != "node-a" || node != "node-b" {
+		t.Fatalf("got old=%q node=%q", oldPrimary, node)
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Mesh.Follower() || c.Mesh.KeysFrom != "node-b" {
+		t.Fatalf("expected primary node-b, got follower=%v keys_from=%q", c.Mesh.Follower(), c.Mesh.KeysFrom)
+	}
+	if c.Aliases["fast"] != "qwen3" || len(c.Teams) != 1 || c.Teams[0].Name != "ml" {
+		t.Fatalf("shared settings not preserved: teams=%+v aliases=%+v", c.Teams, c.Aliases)
+	}
+	if err := ManagedElsewhere(); err != nil {
+		t.Fatalf("promoted node should allow writes: %v", err)
+	}
+	if _, _, err := Promote(); err == nil {
+		t.Fatal("promoting an already-primary node should fail")
+	}
+}

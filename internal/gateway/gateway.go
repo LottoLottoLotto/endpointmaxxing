@@ -442,8 +442,15 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, policyBlocked(rec.Flags))
 		return
 	}
+	var prompt promptFP
+	if lv.cfg.Gateway.CacheRouting || lv.cfg.Gateway.CacheIsolation {
+		if pb := promptBytes(api, body); pb != nil {
+			prompt = fingerprintOf(pb)
+		}
+	}
 	var cands []*runtime.Instance
 	var started bool
+	var meshOutcome string
 	if pin := r.Header.Get("X-Emx-Node"); pin != "" && p.call == nil && pin != g.meshCfg().Node {
 		// The client names the machine: no routing decision, no failover.
 		if _, ok := g.meshCfg().Peer(pin); !ok {
@@ -452,7 +459,11 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		}
 		cands = []*runtime.Instance{g.peerInstance(pin, req.Model)}
 	} else if p.call == nil { // a forwarded request is served here, never sent on
-		cands = g.meshTargets(r.Context(), req.Model, api)
+		var meshChain []uint64
+		if lv.cfg.Gateway.CacheRouting {
+			meshChain = prompt.chain
+		}
+		cands, meshOutcome = g.meshTargets(r.Context(), req.Model, api, meshChain)
 	}
 	forwarded := len(cands) > 0
 	if !forwarded {
@@ -499,18 +510,12 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mw := &meteredWriter{ResponseWriter: w, start: start, maxBody: logging.BodyMaxBytes, keepBody: keepBodies}
-	// Served here: the prompt's fingerprint, for cache isolation and cache-aware routing.
-	var prompt promptFP
+	// Served here: cache isolation and cache-aware routing.
 	routing := lv.cfg.Gateway.CacheRouting && !forwarded
 	if lv.cfg.Gateway.CacheIsolation && !forwarded {
 		body = dropCacheTellOptions(body)
 	}
-	if lv.cfg.Gateway.CacheIsolation || routing {
-		if pb := promptBytes(api, body); pb != nil && !forwarded {
-			prompt = fingerprintOf(pb)
-		}
-	}
-	if lv.cfg.Gateway.CacheIsolation && prompt.b != nil {
+	if lv.cfg.Gateway.CacheIsolation && !forwarded && prompt.b != nil {
 		// Isolated: what this client's own prompts explain of the engine's prompt cache.
 		own, covered := g.iso.ownCached(rec.Model, cacheDomain(p, rec), prompt)
 		// A prefix enough clients sent counts as everyone's own.
@@ -525,7 +530,13 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		if cands, outcome, reservedID = g.cacheRoute(r.Context(), rec.Model, cands, prompt.chain); outcome != "" {
 			w.Header().Set("X-Emx-Cache-Route", outcome)
 			g.metrics.cacheRouted(rec.Model, outcome)
+		} else if meshOutcome != "" {
+			w.Header().Set("X-Emx-Cache-Route", meshOutcome)
+			g.metrics.cacheRouted(rec.Model, meshOutcome)
 		}
+	} else if meshOutcome != "" {
+		w.Header().Set("X-Emx-Cache-Route", meshOutcome)
+		g.metrics.cacheRouted(rec.Model, meshOutcome)
 	}
 	defer func() {
 		if reservedID != "" {
@@ -563,6 +574,13 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		}
 		if routing && prompt.b != nil && in != nil && lastErr == nil && mw.status < 400 && in.Engine != meshEngine {
 			g.routes.record(routeKey(in), prompt.chain, time.Now())
+		}
+		if lv.cfg.Gateway.CacheRouting && prompt.b != nil && in != nil && lastErr == nil && mw.status < 400 && p.call == nil && g.meshCfg().Enabled() {
+			node := ""
+			if in.Engine == meshEngine {
+				node = in.Owner
+			}
+			g.routes.record(meshNodeKey(node, rec.Model), prompt.chain, time.Now())
 		}
 		if aborted != nil {
 			panic(aborted)

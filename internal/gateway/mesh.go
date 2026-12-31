@@ -616,16 +616,22 @@ func (g *Gateway) addPeerModels(byName map[string]*modelEntry, allows func(strin
 	}
 }
 
+// meshNodeKey identifies a mesh node ("": local machine, else peer name) for
+// cross-node prefix-cache affinity in g.routes.
+func meshNodeKey(node, model string) string { return "meshnode:" + node + "/" + model }
+
 // meshTargets decides whether a request for model goes to other machines: nil keeps it here. It prefers,
-// in order: this machine when it has the model ready and no peer that has it ready would serve it sooner; a
-// peer that has it ready (soonest first); this machine when it can start it; a peer that can start it.
+// in order: the node whose prefix cache already holds the conversation (when cache routing is active and
+// that node has a free slot); this machine when it has the model ready and no peer that has it ready would
+// serve it sooner; a peer that has it ready (soonest first); this machine when it can start it; a peer that
+// can start it.
 //
 // "Sooner" compares the rounds of requests ahead (running and waiting, per slot) divided by the model's
 // measured decode speed on each machine, so a fast GPU is preferred over a CPU that is just as idle. When a
 // machine has no measured speed yet, only the requests ahead per slot are compared.
-func (g *Gateway) meshTargets(ctx context.Context, model, api string) []*runtime.Instance {
+func (g *Gateway) meshTargets(ctx context.Context, model, api string, chain []uint64) ([]*runtime.Instance, string) {
 	if !g.meshCfg().Enabled() {
-		return nil
+		return nil, ""
 	}
 	var ready, startable []routeCand
 	for _, p := range g.upPeers() {
@@ -651,23 +657,92 @@ func (g *Gateway) meshTargets(ctx context.Context, model, api string) []*runtime
 		}
 		return ins
 	}
-	if local, _ := g.ready(ctx, model, api); len(local) > 0 {
-		busy, slots := g.localBusy(ctx, model, local)
-		here := routeCand{busy: busy, serves: slots, speed: g.localSpeed(model)}
+	localReady, _ := g.ready(ctx, model, api)
+	hasLocal := len(localReady) > 0
+	var here routeCand
+	if hasLocal {
+		busy, slots := g.localBusy(ctx, model, localReady)
+		here = routeCand{busy: busy, serves: max(slots, 1), speed: g.localSpeed(model)}
+	}
+
+	// Cross-node KV-cache affinity when multiple ready nodes can serve this model.
+	if len(chain) > 0 && (len(ready) >= 2 || (hasLocal && len(ready) >= 1)) {
+		now := time.Now()
+		allReady := make([]routeCand, 0, len(ready)+1)
+		if hasLocal {
+			allReady = append(allReady, here)
+		}
+		allReady = append(allReady, ready...)
+		for i := range allReady {
+			allReady[i].shared, allReady[i].continued = g.routes.match(meshNodeKey(allReady[i].name, model), chain, now)
+		}
+		holderIdx := -1
+		for i, c := range allReady {
+			if c.continued >= routeMinChunks && (holderIdx < 0 || c.continued > allReady[holderIdx].continued) {
+				holderIdx = i
+			}
+		}
+		if holderIdx >= 0 {
+			holder := allReady[holderIdx]
+			if holder.busy < holder.serves {
+				if holder.name == "" {
+					return nil, routeHolder
+				}
+				// Put the cache-holding peer first, remaining peers after for failover.
+				sortCands(ready)
+				ordered := make([]routeCand, 0, len(ready))
+				ordered = append(ordered, holder)
+				for _, c := range ready {
+					if c.name != holder.name {
+						ordered = append(ordered, c)
+					}
+				}
+				return out(ordered, startable), routeHolder
+			}
+			// Holder is saturated: spill to the lowest-cost ready node.
+			sortCands(allReady)
+			if allReady[0].name != holder.name {
+				if allReady[0].name == "" {
+					return nil, routeSpilled
+				}
+				var peers []routeCand
+				for _, c := range allReady {
+					if c.name != "" {
+						peers = append(peers, c)
+					}
+				}
+				return out(peers, startable), routeSpilled
+			}
+		}
+		// New conversation: lowest cost wins, shared prefix warmth breaks ties.
+		sortCands(allReady)
+		if allReady[0].name == "" {
+			return nil, routeSpread
+		}
+		var peers []routeCand
+		for _, c := range allReady {
+			if c.name != "" {
+				peers = append(peers, c)
+			}
+		}
+		return out(peers, startable), routeSpread
+	}
+
+	if hasLocal {
 		sortCands(ready, here)
 		if len(ready) > 0 && ready[0].cost(useSpeed(ready, here)) < here.cost(useSpeed(ready, here)) {
-			return out(ready)
+			return out(ready), ""
 		}
-		return nil
+		return nil, ""
 	}
 	sortCands(ready)
 	if len(ready) > 0 {
-		return out(ready, startable)
+		return out(ready, startable), ""
 	}
 	if m, ok := g.App.RegisteredModel(model); ok && g.autostart() && g.App.Offer(m).Unavailable == "" {
-		return nil
+		return nil, ""
 	}
-	return out(startable)
+	return out(startable), ""
 }
 
 // routeCand is one machine that could serve a request.
@@ -675,6 +750,8 @@ type routeCand struct {
 	name         string
 	busy, serves int     // requests running and waiting; requests it works on at once
 	speed        float64 // measured decode tok/s (0: not measured)
+	shared       int     // leading prompt chunks cached on this node (tie-break)
+	continued    int     // chunks of an earlier turn of this conversation held on this node
 }
 
 // cost is how long the request would take there, relatively: rounds of requests ahead (this one included)
@@ -698,7 +775,20 @@ func useSpeed(cs []routeCand, more ...routeCand) bool {
 
 func sortCands(cs []routeCand, more ...routeCand) {
 	bySpeed := useSpeed(cs, more...)
-	sort.SliceStable(cs, func(i, j int) bool { return cs[i].cost(bySpeed) < cs[j].cost(bySpeed) })
+	sort.SliceStable(cs, func(i, j int) bool {
+		ca, cb := cs[i].cost(bySpeed), cs[j].cost(bySpeed)
+		if ca != cb {
+			return ca < cb
+		}
+		sa, sb := cs[i].shared, cs[j].shared
+		if sa < routeMinChunks {
+			sa = 0
+		}
+		if sb < routeMinChunks {
+			sb = 0
+		}
+		return sa > sb
+	})
 }
 
 func meshID(peer, model string) string { return "mesh:" + peer + "/" + model }

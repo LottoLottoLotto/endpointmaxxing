@@ -32,7 +32,9 @@ import (
 
 // App is one loaded view of the user's emx setup.
 type App struct {
+	// Engines is the loaded engine manifest registry; refreshed atomically on Refresh().
 	Engines *spec.Registry
+	engines atomic.Pointer[spec.Registry]
 
 	// cfg is replaced whole by Refresh (hot reload); readers keep the snapshot they loaded.
 	cfg atomic.Pointer[config.Config]
@@ -86,6 +88,7 @@ func Open() (*App, error) {
 	a := &App{Engines: reg, models: models, resolved: map[string]*runtime.Engine{},
 		overrides: cfg.Engines, prefer: cfg.Prefer,
 		Warn: func(string, ...any) {}}
+	a.engines.Store(reg)
 	a.cfg.Store(cfg)
 	if cfg.Logging.Enabled {
 		runtime.Recorder = func(e store.Event) {
@@ -124,6 +127,14 @@ func (a *App) Close() {
 	}
 }
 
+// EngineRegistry returns the current loaded engine manifest registry (safe for concurrent reads).
+func (a *App) EngineRegistry() *spec.Registry {
+	if r := a.engines.Load(); r != nil {
+		return r
+	}
+	return a.Engines
+}
+
 // Engine returns the resolved engine id (binary lookup is cached).
 func (a *App) Engine(id string) (*runtime.Engine, error) {
 	a.mu.Lock()
@@ -132,9 +143,10 @@ func (a *App) Engine(id string) (*runtime.Engine, error) {
 		return e, nil
 	}
 	a.mu.Unlock()
-	m, ok := a.Engines.Get(id)
+	reg := a.EngineRegistry()
+	m, ok := reg.Get(id)
 	if !ok {
-		return nil, errs.New(errs.NotFound, "unknown engine %q (known: %s)", id, strings.Join(a.Engines.IDs(), ", "))
+		return nil, errs.New(errs.NotFound, "unknown engine %q (known: %s)", id, strings.Join(reg.IDs(), ", "))
 	}
 	a.mu.Lock()
 	ov := a.overrides[id]
@@ -160,10 +172,12 @@ func (a *App) Installed(id string) bool {
 	return err == nil && e.Installed()
 }
 
-// Refresh re-reads models.yaml and config.yaml, so a long-running gateway sees `model add`, `engine set`
-// and config edits without a restart. An invalid file leaves everything as it was. The new config
-// replaces Config() only when it changed. Listen settings (host, port, TLS), logging.enabled and the
-// tenstorrent section apply at the next start.
+// Refresh re-reads models.yaml, config.yaml, and user engine manifests in
+// engines/*.yaml, so a long-running gateway sees `model add`, `engine add`,
+// `engine set` and config edits without a restart. An invalid file leaves
+// everything as it was. The new config replaces Config() only when it changed.
+// Listen settings (host, port, TLS), logging.enabled and the tenstorrent
+// section apply at the next start.
 func (a *App) Refresh() error {
 	m, err := config.LoadModels()
 	if err != nil {
@@ -173,10 +187,19 @@ func (a *App) Refresh() error {
 	if err != nil {
 		return err
 	}
+	reg, err := spec.Load(config.EnginesDir())
+	if err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.models = m
-	if !reflect.DeepEqual(c.Engines, a.overrides) {
+	enginesChanged := registriesDiffer(a.EngineRegistry(), reg)
+	if enginesChanged {
+		a.engines.Store(reg)
+		a.Engines = reg
+	}
+	if enginesChanged || !reflect.DeepEqual(c.Engines, a.overrides) {
 		a.resolved = map[string]*runtime.Engine{}
 	}
 	a.overrides, a.prefer = c.Engines, c.Prefer
@@ -187,6 +210,22 @@ func (a *App) Refresh() error {
 		a.cfg.Store(c)
 	}
 	return nil
+}
+
+func registriesDiffer(a, b *spec.Registry) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	ma, mb := a.All(), b.All()
+	if len(ma) != len(mb) {
+		return true
+	}
+	for i := range ma {
+		if !reflect.DeepEqual(ma[i], mb[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisteredModel returns the registry entry called name.
@@ -230,7 +269,7 @@ func (a *App) InspectModel(source, engineID string) (*model.Info, error) {
 
 func (a *App) formatRules() []model.FormatRule {
 	var rules []model.FormatRule
-	for _, e := range a.Engines.All() {
+	for _, e := range a.EngineRegistry().All() {
 		if len(e.Detect) == 0 {
 			continue
 		}
@@ -256,7 +295,7 @@ func (a *App) fallbackFormat(engineID string) string {
 	if engineID == "" {
 		return ""
 	}
-	m, ok := a.Engines.Get(engineID)
+	m, ok := a.EngineRegistry().Get(engineID)
 	if !ok {
 		return ""
 	}
@@ -342,7 +381,7 @@ type Offer struct {
 func (a *App) Offer(m config.Model) Offer {
 	var o Offer
 	id, err := route.Pick(route.Rank(route.Model{Format: m.Format, Quant: m.Quant, Engine: m.Engine},
-		a.Engines.All(), a.Installed, a.preferences()))
+		a.EngineRegistry().All(), a.Installed, a.preferences()))
 	switch {
 	case model.MissingLocal(m.Source):
 		o.Unavailable = "files missing"
@@ -388,7 +427,7 @@ func (a *App) Offer(m config.Model) Offer {
 // Route ranks engines for t.
 func (a *App) Route(t *Target) []route.Candidate {
 	return route.Rank(route.Model{Format: t.Info.Format, Quant: t.Info.Quant, Engine: t.Model.Engine},
-		a.Engines.All(), a.Installed, a.preferences())
+		a.EngineRegistry().All(), a.Installed, a.preferences())
 }
 
 func (a *App) preferences() map[string][]string {

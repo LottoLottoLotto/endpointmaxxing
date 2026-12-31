@@ -162,6 +162,41 @@ func (c *Config) overlayShared() error {
 	return nil
 }
 
+// Promote switches a mesh follower into the mesh's primary (authoritative holder
+// of keys, teams, prices and aliases). Its cached mesh-shared.yaml is merged
+// into config.yaml and mesh.keys_from is set to this node's name so writes
+// succeed immediately if the former primary is down.
+func Promote() (oldPrimary, node string, err error) {
+	var shared Shared
+	var haveShared bool
+	if data, rerr := os.ReadFile(SharedPath()); rerr == nil {
+		if err := decodeStrict(SharedPath(), data, &shared); err != nil {
+			return "", "", err
+		}
+		haveShared = true
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return "", "", rerr
+	}
+	if _, err := Update(func(c *Config) error {
+		if !c.Mesh.Enabled() {
+			return errors.New("this gateway is not in a mesh (no mesh.peers in config.yaml)")
+		}
+		if !c.Mesh.Follower() {
+			return fmt.Errorf("this node (%s) is already the mesh primary for keys and shared settings", c.Mesh.Node)
+		}
+		oldPrimary, node = c.Mesh.KeysFrom, c.Mesh.Node
+		if haveShared {
+			c.Teams, c.Pricing, c.Aliases = shared.Teams, shared.Pricing, shared.Aliases
+		}
+		c.Mesh.KeysFrom = c.Mesh.Node
+		return nil
+	}); err != nil {
+		return "", "", err
+	}
+	_ = os.Remove(SharedPath())
+	return oldPrimary, node, nil
+}
+
 // ErrManagedElsewhere refuses a change to keys, teams, prices or aliases on a mesh follower.
 type ErrManagedElsewhere struct{ Node string }
 
