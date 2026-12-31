@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,16 +217,70 @@ type Target struct {
 	host bool
 }
 
+// InspectModel inspects source using built-in format detectors plus every
+// loaded engine manifest's `detect` rules. When engineID is set and that engine
+// accepts custom or wildcard ("*") formats, unrecognized local files or
+// directories fall back to that custom format instead of failing inspection.
+func (a *App) InspectModel(source, engineID string) (*model.Info, error) {
+	return model.InspectWith(source, model.InspectOptions{
+		Rules:          a.formatRules(),
+		FallbackFormat: a.fallbackFormat(engineID),
+	})
+}
+
+func (a *App) formatRules() []model.FormatRule {
+	var rules []model.FormatRule
+	for _, e := range a.Engines.All() {
+		if len(e.Detect) == 0 {
+			continue
+		}
+		formats := make([]string, 0, len(e.Detect))
+		for f := range e.Detect {
+			formats = append(formats, f)
+		}
+		sort.Strings(formats)
+		for _, f := range formats {
+			d := e.Detect[f]
+			rules = append(rules, model.FormatRule{
+				Format:     f,
+				Files:      d.Files,
+				Extensions: d.Extensions,
+				Config:     d.Config,
+			})
+		}
+	}
+	return rules
+}
+
+func (a *App) fallbackFormat(engineID string) string {
+	if engineID == "" {
+		return ""
+	}
+	m, ok := a.Engines.Get(engineID)
+	if !ok {
+		return ""
+	}
+	for _, f := range m.Capabilities.Formats {
+		if f != "*" && !spec.IsBuiltinFormat(f) {
+			return f
+		}
+	}
+	if m.HasFormat("*") {
+		return "custom"
+	}
+	return ""
+}
+
 // ResolveModel accepts a registered name, a path or a repo id.
 func (a *App) ResolveModel(ref string) (*Target, error) {
 	if m, ok := a.RegisteredModel(ref); ok {
-		info, err := model.Inspect(m.Source)
+		info, err := a.InspectModel(m.Source, m.Engine)
 		if err != nil {
 			return nil, errs.Wrap(errs.NotFound, fmt.Errorf("model %s: %w", m.Name, err))
 		}
 		return &Target{Model: m, Info: info, Registered: true}, nil
 	}
-	info, err := model.Inspect(ref)
+	info, err := a.InspectModel(ref, "")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errs.New(errs.NotFound, "%q is not a registered model, a model path or a repo id", ref)

@@ -21,8 +21,8 @@ import (
 // Version is the manifest schema identifier every manifest must declare.
 const Version = "emx.engine/v1"
 
-// Known model formats and APIs. Manifests may only use these; a new format or
-// API is a spec change, so routing and the gateway stay in agreement.
+// Known built-in model formats and APIs. Manifests may also declare custom
+// format identifiers (matching idRe) or "*" to accept any format.
 var (
 	Formats = []string{"gguf", "safetensors", "strata-config", "flare-core"}
 	APIs    = map[string]string{
@@ -53,8 +53,9 @@ type Manifest struct {
 	Vision *Vision `yaml:"vision,omitempty" json:"vision,omitempty"`
 	// Slots, when set, says how to learn how many requests a running engine works on at the same time.
 	Slots        *Slots             `yaml:"slots,omitempty" json:"slots,omitempty"`
-	Flags        map[string]FlagMap `yaml:"flags,omitempty" json:"flags,omitempty"`
-	Capabilities Capabilities       `yaml:"capabilities" json:"capabilities"`
+	Flags        map[string]FlagMap      `yaml:"flags,omitempty" json:"flags,omitempty"`
+	Detect       map[string]FormatDetect `yaml:"detect,omitempty" json:"detect,omitempty"`
+	Capabilities Capabilities            `yaml:"capabilities" json:"capabilities"`
 	Routing      Routing            `yaml:"routing,omitempty" json:"routing,omitempty"`
 	Memory       Memory             `yaml:"memory,omitempty" json:"memory,omitempty"`
 	Accelerator  Accelerator        `yaml:"accelerator,omitempty" json:"accelerator,omitempty"`
@@ -254,6 +255,20 @@ func (m *Manifest) FlagMapFor(key string) (FlagMap, bool) {
 	return fm, ok
 }
 
+// FormatDetect declares how emx recognizes a custom model format on disk.
+// A directory matches when any relative path in Files exists inside it; a
+// single file matches when its name ends with any suffix in Extensions.
+// Config lists optional relative paths to a Hugging Face config.json inside
+// a matched directory for extracting architecture and quantization metadata.
+type FormatDetect struct {
+	Files      []string `yaml:"files,omitempty" json:"files,omitempty"`
+	Extensions []string `yaml:"extensions,omitempty" json:"extensions,omitempty"`
+	Config     []string `yaml:"config,omitempty" json:"config,omitempty"`
+}
+
+// IsBuiltinFormat reports whether f is one of the built-in format names.
+func IsBuiltinFormat(f string) bool { return contains(Formats, f) }
+
 // Capabilities is what routing and the gateway match against.
 type Capabilities struct {
 	Formats []string `yaml:"formats" json:"formats"`
@@ -368,7 +383,9 @@ func (d Duration) Or(def time.Duration) time.Duration {
 func (m *Manifest) HasAPI(api string) bool { return contains(m.Capabilities.APIs, api) }
 
 // HasFormat reports whether the engine loads models of format f.
-func (m *Manifest) HasFormat(f string) bool { return contains(m.Capabilities.Formats, f) }
+func (m *Manifest) HasFormat(f string) bool {
+	return contains(m.Capabilities.Formats, "*") || contains(m.Capabilities.Formats, f)
+}
 
 // AcceptsQuant reports whether the engine loads weights quantized with q ("" = unquantized/unknown).
 func (m *Manifest) AcceptsQuant(q string) bool {
@@ -557,8 +574,34 @@ func (m *Manifest) Validate() []string {
 		bad("capabilities.formats: required")
 	}
 	for _, f := range m.Capabilities.Formats {
-		if !contains(Formats, f) {
-			bad("capabilities.formats: %q unknown (known: %s)", f, strings.Join(Formats, ", "))
+		if f != "*" && !idRe.MatchString(f) {
+			bad("capabilities.formats: %q must be \"*\" or match %s", f, idRe)
+		}
+	}
+	for _, f := range sortedKeys(m.Detect) {
+		d := m.Detect[f]
+		if f == "*" || !contains(m.Capabilities.Formats, f) {
+			bad("detect.%s: format must be listed in capabilities.formats", f)
+		} else if IsBuiltinFormat(f) {
+			bad("detect.%s: cannot override built-in format detection", f)
+		}
+		if len(d.Files) == 0 && len(d.Extensions) == 0 {
+			bad("detect.%s: needs files or extensions", f)
+		}
+		for _, p := range d.Files {
+			if !validRelPath(p) {
+				bad("detect.%s.files: %q must be a relative path without ..", f, p)
+			}
+		}
+		for _, ext := range d.Extensions {
+			if !strings.HasPrefix(ext, ".") || len(ext) < 2 || strings.ContainsAny(ext, `/\`) {
+				bad("detect.%s.extensions: %q must be a file suffix starting with '.'", f, ext)
+			}
+		}
+		for _, p := range d.Config {
+			if !validRelPath(p) {
+				bad("detect.%s.config: %q must be a relative path without ..", f, p)
+			}
 		}
 	}
 	if len(m.Capabilities.Quantizations) == 0 {
@@ -642,6 +685,18 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(ks)
 	return ks
+}
+
+func validRelPath(p string) bool {
+	if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // Parse decodes and validates one manifest.

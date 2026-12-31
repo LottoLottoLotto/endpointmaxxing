@@ -73,11 +73,32 @@ func strataWeightsMissing(path string) bool {
 	return false
 }
 
+// FormatRule describes a manifest-declared custom format detector.
+type FormatRule struct {
+	Format     string
+	Files      []string
+	Extensions []string
+	Config     []string
+}
+
+// InspectOptions configures model inspection with manifest-declared custom
+// format detectors and an optional fallback format (used when the caller
+// explicitly pins an engine that accepts custom/wildcard formats).
+type InspectOptions struct {
+	Rules          []FormatRule
+	FallbackFormat string
+}
+
 // Inspect identifies source: a .gguf file, a directory of GGUF shards or of a
 // Hugging Face checkpoint, a Strata config, a Hyperflare runtime core (a packed
 // .safetensors file or a core directory), or a Hugging Face repo id.
 func Inspect(source string) (*Info, error) {
-	info, err := inspect(source)
+	return InspectWith(source, InspectOptions{})
+}
+
+// InspectWith identifies source using built-in detectors plus opts.Rules.
+func InspectWith(source string, opts InspectOptions) (*Info, error) {
+	info, err := inspect(source, opts)
 	if info != nil {
 		// These come out of the model's own files and are shown in terminals and stored in models.yaml.
 		info.Arch, info.Quant = label(info.Arch), label(info.Quant)
@@ -99,7 +120,7 @@ func label(s string) string {
 	return string(out)
 }
 
-func inspect(source string) (*Info, error) {
+func inspect(source string, opts InspectOptions) (*Info, error) {
 	p := paths.Expand(source)
 	st, err := os.Stat(p)
 	if err != nil {
@@ -118,15 +139,26 @@ func inspect(source string) (*Info, error) {
 		return nil, err
 	}
 	if st.IsDir() {
-		return inspectDir(source, abs)
+		return inspectDir(source, abs, opts)
+	}
+	lower := strings.ToLower(abs)
+	for _, r := range opts.Rules {
+		for _, ext := range r.Extensions {
+			if strings.HasSuffix(lower, strings.ToLower(ext)) {
+				return &Info{Source: source, Path: abs, Ref: abs, Format: r.Format, Bytes: fileSize(abs)}, nil
+			}
+		}
 	}
 	switch {
-	case strings.HasSuffix(strings.ToLower(abs), ".gguf"):
+	case strings.HasSuffix(lower, ".gguf"):
 		return inspectGGUF(source, abs)
 	case strings.HasSuffix(abs, ".json"):
 		return inspectStrata(source, abs)
-	case strings.HasSuffix(strings.ToLower(abs), ".safetensors"):
+	case strings.HasSuffix(lower, ".safetensors"):
 		return inspectFlareFile(source, abs)
+	}
+	if opts.FallbackFormat != "" {
+		return &Info{Source: source, Path: abs, Ref: abs, Format: opts.FallbackFormat, Bytes: fileSize(abs)}, nil
 	}
 	return nil, fmt.Errorf("%s: unrecognized model file (want .gguf, a checkpoint directory, a strata-*.json config, a Hyperflare core or an org/name repo id)", source)
 }
@@ -151,7 +183,14 @@ func inspectGGUF(source, path string) (*Info, error) {
 
 var shardRe = regexp.MustCompile(`^(.*)-\d{5}-of-(\d{5})\.gguf$`)
 
-func inspectDir(source, dir string) (*Info, error) {
+func inspectDir(source, dir string, opts InspectOptions) (*Info, error) {
+	for _, r := range opts.Rules {
+		for _, f := range r.Files {
+			if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+				return inspectCustomDir(source, dir, r), nil
+			}
+		}
+	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err == nil {
 		return inspectCheckpoint(source, dir, dir)
 	}
@@ -174,6 +213,9 @@ func inspectDir(source, dir string) (*Info, error) {
 	sort.Strings(main)
 	switch len(main) {
 	case 0:
+		if opts.FallbackFormat != "" {
+			return inspectCustomDir(source, dir, FormatRule{Format: opts.FallbackFormat, Config: []string{"config.json"}}), nil
+		}
 		return nil, fmt.Errorf("%s: no config.json and no .gguf model in directory", source)
 	case 1:
 		info, err := inspectGGUF(source, main[0])
@@ -187,6 +229,68 @@ func inspectDir(source, dir string) (*Info, error) {
 		names[i] = filepath.Base(g)
 	}
 	return nil, fmt.Errorf("%s: several GGUF models (%s); pass the file", source, strings.Join(names, ", "))
+}
+
+func inspectCustomDir(source, dir string, r FormatRule) *Info {
+	info := &Info{Source: source, Path: dir, Ref: dir, Format: r.Format}
+	configs := r.Config
+	if len(configs) == 0 {
+		configs = []string{"config.json"}
+	}
+	for _, rel := range configs {
+		data, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			continue
+		}
+		var c hfConfig
+		if json.Unmarshal(data, &c) != nil {
+			continue
+		}
+		if len(c.Architectures) > 0 {
+			info.Arch = c.Architectures[0]
+		} else {
+			info.Arch = c.ModelType
+		}
+		switch {
+		case c.Quant != nil && c.Quant.Method != "":
+			info.Quant = strings.ToLower(c.Quant.Method)
+		case c.MLXQuant != nil:
+			info.Quant = "mlx"
+		}
+		break
+	}
+	info.Bytes = customDirBytes(dir)
+	return info
+}
+
+func customDirBytes(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p == dir {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || name == "venv" || name == "__pycache__" {
+				return filepath.SkipDir
+			}
+			rel, _ := filepath.Rel(dir, p)
+			if strings.Count(filepath.ToSlash(rel), "/") >= 2 {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if st, err := d.Info(); err == nil {
+				total += st.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 // hfConfig is the part of a Hugging Face config.json routing needs.

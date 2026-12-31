@@ -16,7 +16,6 @@ import (
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/errs"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/keys"
-	"github.com/LottoLottoLotto/endpointmaxxing/internal/model"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/route"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/spec"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/store"
@@ -500,7 +499,7 @@ func AddModel(a *app.App, s ModelSpec) (Added, Result, error) {
 	if s.VRAMMiB < 0 || s.IdleUnload < 0 || s.MaxConcurrency < 0 || s.Devices < 0 {
 		return out, res, errs.New(errs.Usage, "model add: vram_mib, idle_unload, max_concurrency and devices must be >= 0")
 	}
-	info, err := model.Inspect(s.Source)
+	info, err := a.InspectModel(s.Source, s.Engine)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return out, res, errs.Wrap(errs.NotFound, err)

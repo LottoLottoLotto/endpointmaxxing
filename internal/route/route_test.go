@@ -55,3 +55,41 @@ func TestQuantAndPin(t *testing.T) {
 		t.Fatal("pinned to an engine that cannot load the format")
 	}
 }
+
+func TestCustomAndWildcardFormatRouting(t *testing.T) {
+	custom, err := spec.Parse([]byte(`
+spec: emx.engine/v1
+id: ttmx
+name: TTMaxxing
+binary: {candidates: [ttmx]}
+launch: {command: ["{bin}", serve, "{model_path}", --port, "{port}"]}
+health: {path: /health}
+detect:
+  tt-bundle: {files: [tt-bundle.yaml]}
+capabilities: {formats: [tt-bundle], quantizations: ["*"], apis: [chat]}
+routing: {priority: {tt-bundle: 100}}
+`), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wild, err := spec.Parse([]byte(`
+spec: emx.engine/v1
+id: any-engine
+name: Any
+binary: {candidates: [any]}
+launch: {command: ["{bin}", --port, "{port}"]}
+health: {path: /health}
+capabilities: {formats: ["*"], quantizations: ["*"], apis: [chat]}
+routing: {priority: {"*": 5}}
+`), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := append(manifests(t), custom, wild)
+	if got, err := Pick(Rank(Model{Format: "tt-bundle"}, ms, all, nil)); err != nil || got != "ttmx" {
+		t.Fatalf("tt-bundle -> %q, %v (want ttmx)", got, err)
+	}
+	if got, err := Pick(Rank(Model{Format: "custom"}, ms, all, nil)); err != nil || got != "any-engine" {
+		t.Fatalf("custom -> %q, %v (want any-engine)", got, err)
+	}
+}

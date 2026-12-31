@@ -50,7 +50,11 @@ func Rank(m Model, engines []*spec.Manifest, installed func(id string) bool, pre
 		if !c.Installed {
 			c.Reasons = append(c.Reasons, "not installed")
 		}
-		c.Score = e.Routing.Priority[m.Format]
+		if p, ok := e.Routing.Priority[m.Format]; ok {
+			c.Score = p
+		} else if p, ok := e.Routing.Priority["*"]; ok {
+			c.Score = p
+		}
 		for i, id := range prefer[m.Format] {
 			if id == e.ID {
 				c.Score = 1000 - i

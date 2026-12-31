@@ -186,3 +186,66 @@ func TestSlotsAreAskedOrFixedNotBoth(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomFormatsAndDetect(t *testing.T) {
+	valid := `
+spec: emx.engine/v1
+id: ttmx
+name: TTMaxxing
+binary: {candidates: [ttmx]}
+launch: {command: ["{bin}", serve, "{model_path}", --port, "{port}"]}
+health: {path: /health}
+detect:
+  tt-bundle:
+    files: [tt-bundle.yaml, tt_kernel_manifest.json]
+    extensions: [.q4q]
+    config: [config.json, hf/config.json]
+capabilities: {formats: [tt-bundle], quantizations: ["*"], apis: [chat]}
+routing: {priority: {tt-bundle: 100}}
+`
+	m, err := Parse([]byte(valid), "test")
+	if err != nil {
+		t.Fatalf("valid custom format rejected: %v", err)
+	}
+	if !m.HasFormat("tt-bundle") || m.HasFormat("gguf") {
+		t.Fatalf("HasFormat mismatch: tt-bundle=%v gguf=%v", m.HasFormat("tt-bundle"), m.HasFormat("gguf"))
+	}
+
+	wild := strings.Replace(minimal, "formats: [gguf]", `formats: ["*"]`, 1) + "routing: {priority: {\"*\": 10}}\n"
+	mw, err := Parse([]byte(wild), "test")
+	if err != nil {
+		t.Fatalf("wildcard format rejected: %v", err)
+	}
+	if !mw.HasFormat("anything") {
+		t.Fatal("wildcard manifest should accept any format")
+	}
+
+	reject := map[string]struct{ yaml, want string }{
+		"bad format name": {
+			strings.Replace(minimal, "formats: [gguf]", `formats: ["Bad Format"]`, 1), "must be \"*\" or match",
+		},
+		"detect unlisted format": {
+			minimal + "detect:\n  tt-bundle: {files: [tt-bundle.yaml]}\n", "must be listed in capabilities.formats",
+		},
+		"detect builtin format": {
+			minimal + "detect:\n  gguf: {extensions: [.gguf]}\n", "cannot override built-in format detection",
+		},
+		"detect empty": {
+			strings.Replace(minimal, "formats: [gguf]", "formats: [tt-bundle]", 1) + "detect:\n  tt-bundle: {}\n", "needs files or extensions",
+		},
+		"detect path traversal": {
+			strings.Replace(minimal, "formats: [gguf]", "formats: [tt-bundle]", 1) + "detect:\n  tt-bundle: {files: [../escape]}\n", "relative path without ..",
+		},
+		"detect bad extension": {
+			strings.Replace(minimal, "formats: [gguf]", "formats: [tt-bundle]", 1) + "detect:\n  tt-bundle: {extensions: [q4q]}\n", "file suffix starting with '.'",
+		},
+	}
+	for name, tc := range reject {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.yaml), "test")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

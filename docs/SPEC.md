@@ -110,15 +110,21 @@ flags:                           # unified flag -> engine arguments/env; omitted
     values: {fp8: q8}                          # translate unified values; others pass through
   flash_attn: [--flash-attn]                   # bool flags: added only when true
 
+detect:                          # optional: declarative on-disk detection for custom formats
+  my-bundle:                     # format id must appear in capabilities.formats (not a built-in format)
+    files: [bundle.yaml]         # directory containing any of these relative paths matches
+    extensions: [.myfmt]         # single file ending in any of these suffixes matches
+    config: [config.json, hf/config.json]  # optional HF config.json paths for arch/quant metadata
+
 capabilities:
-  formats: [gguf]                # gguf | safetensors | strata-config | flare-core
+  formats: [gguf]                # built-in (gguf | safetensors | strata-config | flare-core), custom ids, or "*"
   quantizations: ["*"]           # checkpoint quant methods accepted ("*" = any): config.json quant_method (fp8, gptq, awq, ...)
                                  # or "mlx" for MLX checkpoints; GGUF file types are not checked
   apis: [chat, completions]      # chat | completions | embeddings | responses | messages | rerank
   features: [vision]             # free-form tags, shown in `engine show`
 
 routing:
-  priority: {gguf: 60}           # per format; the highest compatible installed engine wins
+  priority: {gguf: 60}           # per format (or "*"); the highest compatible installed engine wins
 
 memory:                          # GPU memory need, for placement (default: weights, factor 1.1, overhead 1024)
   mode: weights                  # weights | fraction | exclusive | none
