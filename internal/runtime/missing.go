@@ -53,8 +53,9 @@ func (p *Plan) MissingPaths() []string {
 		}
 		switch flag {
 		case "-v", "--volume":
-			if host, _, ok := strings.Cut(a, ":"); ok {
-				check(host)
+			drive := filepath.VolumeName(a) // C: on Windows
+			if host, _, ok := strings.Cut(a[len(drive):], ":"); ok {
+				check(drive + host)
 			}
 		case "--mount":
 			for _, field := range strings.Split(a, ",") {
