@@ -63,11 +63,9 @@ func (g *Gateway) maybeCheckCanary(in *runtime.Instance) {
 		e := g.canaries.entries[inst.ID]
 		if e != nil {
 			e.running = false
-			if err == nil && sig != nil {
-				e.checkedAt = time.Now()
-				if e.golden == nil {
-					e.golden = sig
-				}
+			e.checkedAt = time.Now() // also after an error: an engine that refuses the probe is not asked at every health check
+			if err == nil && e.golden == nil {
+				e.golden = sig
 			}
 		}
 		g.canaries.mu.Unlock()

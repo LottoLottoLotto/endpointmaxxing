@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would use and that do not exist: weights passed as an engine argument, bind
   mounts of a container, paths in `vars`. `emx run` warns about them. `emx
   doctor` also lists models that no installed engine serves.
+- `emx verify` compares endpoints statistically: weights, cache parity and
+  equivalence of mesh replicas.
+- The gateway sends an idle chat model a short greedy probe about every 15
+  minutes and compares the answer with its first one. A model whose answers
+  drifted is marked unhealthy, and restarted if the gateway started it and
+  `gateway.restart_crashed` is on.
+- Mesh routing estimates how long a request takes on each node from its live
+  prefill and decode speeds.
 - Cross-node KV-cache affinity in mesh routing (`gateway.cache_routing`):
   continuations of a conversation stick to the mesh node (local or peer) whose
   prefix cache holds the previous turn while it has a free slot, spilling to
