@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"encoding/csv"
 	"io"
@@ -186,5 +187,52 @@ func TestBackupLeavesAnExistingFileAlone(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(out); string(data) != "yesterday's backup" {
 		t.Fatalf("the existing file was changed or removed: %q", data)
+	}
+}
+
+func TestServiceInstallSupportsNamedUnitsAndQuoting(t *testing.T) {
+	xdg := t.TempDir()
+	emxHome := filepath.Join(t.TempDir(), "emx-rentals", "home")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("EMX_HOME", emxHome)
+
+	if name, err := serviceUnitName("emx-rentals"); err != nil || name != "emx-rentals.service" {
+		t.Fatalf("serviceUnitName: %q %v", name, err)
+	}
+	if name, err := serviceUnitName("emx-rentals.service"); err != nil || name != "emx-rentals.service" {
+		t.Fatalf("serviceUnitName(.service): %q %v", name, err)
+	}
+	for _, bad := range []string{"../evil", "bad name", "unit:colon"} {
+		if _, err := serviceUnitName(bad); err == nil {
+			t.Fatalf("expected invalid service name %q to fail", bad)
+		}
+	}
+
+	envFile := filepath.Join(t.TempDir(), "upstream.env")
+	if err := os.WriteFile(envFile, []byte("EMX_UPSTREAM_KEY=secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	e := &env{ctx: context.Background(), stdout: &out, stderr: io.Discard, json: true, owner: "cli"}
+	defer e.close()
+	if err := execute(e, []string{"service", "install", "--name", "emx-rentals", "--env-file", envFile, "--", "--api-key-file", "/tmp/my keys/master.key"}); err != nil {
+		t.Fatalf("service install: %v", err)
+	}
+	p := filepath.Join(xdg, "systemd", "user", "emx-rentals.service")
+	content, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read unit: %v", err)
+	}
+	txt := string(content)
+	for _, want := range []string{
+		"Description=emx inference gateway (emx-rentals)",
+		`"/tmp/my keys/master.key"`,
+		"EMX_HOME=" + emxHome,
+		"EnvironmentFile=" + envFile,
+		"WantedBy=default.target",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("unit missing %q:\n%s", want, txt)
+		}
 	}
 }

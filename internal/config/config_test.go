@@ -83,6 +83,9 @@ func TestBodyLimits(t *testing.T) {
 		"gateway:\n  max_body_mb: 0\n":                        false,
 		"gateway:\n  max_body_mb: 8\n  max_buffered_mb: 4\n":  false, // no body of the allowed size would fit
 		"gateway:\n  max_body_mb: 8\n  max_buffered_mb: 64\n": true,
+		"gateway:\n  preload: [nemochonk-95b, hy4.1-flash]\n": true,
+		"gateway:\n  preload: [dup, dup]\n":                   false,
+		"gateway:\n  preload: [\"bad name\"]\n":               false,
 	} {
 		os.WriteFile(ConfigPath(), []byte(yaml), 0o644)
 		if _, err := Load(); (err == nil) != ok {

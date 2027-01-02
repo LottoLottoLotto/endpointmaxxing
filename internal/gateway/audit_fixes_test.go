@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/app"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/runtime"
 )
 
 func TestClientsRefuseRedirects(t *testing.T) {
@@ -55,5 +57,36 @@ func TestParseSinceRejectsNegativeDurations(t *testing.T) {
 		if _, err := ParseSince(good); err != nil {
 			t.Fatalf("ParseSince(%q) = %v, want nil", good, err)
 		}
+	}
+}
+
+func TestPreloadedModelsAreSupervisedEvenWhenCLIStarted(t *testing.T) {
+	t.Setenv("EMX_HOME", t.TempDir())
+	if _, err := config.Update(func(c *config.Config) error {
+		c.Gateway.RestartCrashed = true
+		c.Gateway.Preload = []string{"nemochonk-95b"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	g := New(a, nil)
+	defer g.Close()
+
+	if !g.isPreloaded("nemochonk-95b") || g.isPreloaded("other") {
+		t.Fatalf("isPreloaded mismatch")
+	}
+	if !g.supervised(&runtime.Instance{Name: "nemochonk-95b", Owner: "cli"}) {
+		t.Fatalf("preloaded cli instance should be supervised for crash restarts")
+	}
+	if g.supervised(&runtime.Instance{Name: "other", Owner: "cli"}) {
+		t.Fatalf("non-preloaded cli instance must not be auto-restarted")
+	}
+	if !g.supervised(&runtime.Instance{Name: "other", Owner: "gateway"}) {
+		t.Fatalf("gateway-owned instance should be supervised")
 	}
 }

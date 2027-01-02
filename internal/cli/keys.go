@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/errs"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/gateway"
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/keys"
@@ -302,12 +303,27 @@ func cmdService() *command {
 		sub: []*command{serviceInstallCmd(), serviceUninstallCmd(), serviceStatusCmd()}}
 }
 
-func unitPath() string {
+func serviceUnitName(raw string) (string, error) {
+	name := strings.TrimSuffix(strings.TrimSpace(raw), ".service")
+	if name == "" {
+		name = "emx"
+	}
+	if len(name) > 64 || !config.NameRe.MatchString(name) || strings.Contains(name, ":") {
+		return "", errs.New(errs.Usage, "invalid service name %q (want letters, digits, ., _, -)", raw)
+	}
+	return name + ".service", nil
+}
+
+func unitPathFor(unitFile string) string {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		dir = filepath.Join(paths.Home(), ".config")
 	}
-	return filepath.Join(dir, "systemd", "user", "emx.service")
+	return filepath.Join(dir, "systemd", "user", unitFile)
+}
+
+func unitPath() string {
+	return unitPathFor("emx.service")
 }
 
 func systemctl(e *env, args ...string) error {
@@ -319,50 +335,79 @@ func systemctl(e *env, args ...string) error {
 	return nil
 }
 
+func systemdQuoteArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n\"'\\") {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
 // unit renders the service file. KillMode=process stops only the gateway on
 // restart: engines live in their own sessions and keep serving across upgrades.
-func unit(bin string, serveArgs []string, env []string) string {
+func unit(unitFile, bin string, serveArgs []string, env, envFiles []string) string {
+	desc := "emx inference gateway"
+	if base := strings.TrimSuffix(unitFile, ".service"); base != "" && base != "emx" {
+		desc += " (" + base + ")"
+	}
+	execParts := []string{systemdQuoteArg(bin), "serve"}
+	for _, a := range serveArgs {
+		execParts = append(execParts, systemdQuoteArg(a))
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `[Unit]
-Description=emx inference gateway
+Description=%s
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s serve%s
+ExecStart=%s
 ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
+Restart=always
 RestartSec=3
 KillMode=process
 TimeoutStopSec=45
-`, bin, prefixSpace(strings.Join(serveArgs, " ")))
+`, desc, strings.Join(execParts, " "))
 	for _, kv := range env {
 		fmt.Fprintf(&b, "Environment=%q\n", kv)
+	}
+	for _, ef := range envFiles {
+		fmt.Fprintf(&b, "EnvironmentFile=%s\n", systemdQuoteArg(ef))
 	}
 	b.WriteString("\n[Install]\nWantedBy=default.target\n")
 	return b.String()
 }
 
-func prefixSpace(s string) string {
-	if s == "" {
-		return ""
-	}
-	return " " + s
-}
-
 func serviceInstallCmd() *command {
-	return &command{name: "install", synopsis: "[--enable] [--env K=V]... [-- serve args]",
-		summary: "write ~/.config/systemd/user/emx.service (PATH captured from this shell)", passthrough: true,
+	return &command{name: "install", synopsis: "[--name emx] [--enable] [--env K=V]... [--env-file PATH]... [-- serve args]",
+		summary: "write ~/.config/systemd/user/<name>.service (PATH and EMX_HOME captured from this shell)", passthrough: true,
 		build: func(fs *flag.FlagSet) action {
-			enable := fs.Bool("enable", false, "also daemon-reload, enable and start it now")
-			var envs multi
-			fs.Var(&envs, "env", "extra Environment= line, KEY=VALUE (repeatable). Not for the master key: a value typed here is on this command line; give the gateway a key file instead (-- --api-key-file F)")
+			name := fs.String("name", "emx", "systemd user unit name (for multiple gateways, e.g. emx-rentals)")
+			enable := fs.Bool("enable", false, "also daemon-reload, enable and start it now (and enable-linger when permitted)")
+			var envs, envFiles multi
+			fs.Var(&envs, "env", "extra Environment= line, KEY=VALUE (repeatable). Not for secrets: use --env-file or -- --api-key-file F")
+			fs.Var(&envFiles, "env-file", "0600 file of KEY=VALUE lines loaded via systemd EnvironmentFile= (repeatable)")
 			return func(e *env, pos, extra []string) error {
 				if err := wantArgs("service install", pos, 0, 0); err != nil {
 					return err
 				}
+				unitFile, err := serviceUnitName(*name)
+				if err != nil {
+					return err
+				}
 				if _, err := kv(envs, "--env"); err != nil {
 					return err
+				}
+				var resolvedEnvFiles []string
+				for _, ef := range envFiles {
+					abs, err := filepath.Abs(ef)
+					if err != nil {
+						return err
+					}
+					if _, err := os.Stat(abs); err != nil {
+						return errs.Wrap(errs.NotFound, fmt.Errorf("--env-file %s: %w", abs, err))
+					}
+					resolvedEnvFiles = append(resolvedEnvFiles, abs)
 				}
 				bin, err := os.Executable()
 				if err != nil {
@@ -376,8 +421,8 @@ func serviceInstallCmd() *command {
 				if h := os.Getenv("EMX_HOME"); h != "" {
 					vars = append(vars, "EMX_HOME="+h)
 				}
-				text := unit(bin, extra, vars)
-				path := unitPath()
+				text := unit(unitFile, bin, extra, vars, resolvedEnvFiles)
+				path := unitPathFor(unitFile)
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					return err
 				}
@@ -388,17 +433,22 @@ func serviceInstallCmd() *command {
 					if err := systemctl(e, "daemon-reload"); err != nil {
 						return err
 					}
-					if err := systemctl(e, "enable", "--now", "emx.service"); err != nil {
+					if err := systemctl(e, "enable", "--now", unitFile); err != nil {
 						return err
 					}
+					if !lingering(e) {
+						_ = exec.CommandContext(e.ctx, "loginctl", "enable-linger", strconv.Itoa(os.Getuid())).Run()
+					}
 				}
-				return e.out(map[string]any{"unit": path, "enabled": *enable}, func(w io.Writer) {
+				linger := lingering(e)
+				short := strings.TrimSuffix(unitFile, ".service")
+				return e.out(map[string]any{"unit": path, "name": short, "enabled": *enable, "lingering": linger}, func(w io.Writer) {
 					fmt.Fprintf(w, "wrote %s\n", path)
 					if !*enable {
-						fmt.Fprintln(w, "start it: systemctl --user daemon-reload && systemctl --user enable --now emx")
+						fmt.Fprintf(w, "start it: systemctl --user daemon-reload && systemctl --user enable --now %s\n", short)
 					}
-					if !lingering(e) {
-						fmt.Fprintln(w, "keep it running after logout: loginctl enable-linger $USER")
+					if !linger {
+						fmt.Fprintln(w, "keep it running at boot and after logout: sudo loginctl enable-linger $USER")
 					}
 				})
 			}
@@ -406,36 +456,46 @@ func serviceInstallCmd() *command {
 }
 
 func serviceUninstallCmd() *command {
-	return &command{name: "uninstall", summary: "stop, disable and remove the service (engines keep running)",
+	return &command{name: "uninstall", synopsis: "[--name emx]", summary: "stop, disable and remove the service (engines keep running)",
 		build: func(fs *flag.FlagSet) action {
+			name := fs.String("name", "emx", "systemd user unit name")
 			return func(e *env, pos, _ []string) error {
 				if err := wantArgs("service uninstall", pos, 0, 0); err != nil {
 					return err
 				}
-				path := unitPath()
+				unitFile, err := serviceUnitName(*name)
+				if err != nil {
+					return err
+				}
+				path := unitPathFor(unitFile)
 				if _, err := os.Stat(path); err != nil {
 					return errs.New(errs.NotFound, "no service installed at %s", path)
 				}
-				_ = systemctl(e, "disable", "--now", "emx.service")
+				_ = systemctl(e, "disable", "--now", unitFile)
 				if err := os.Remove(path); err != nil {
 					return err
 				}
 				_ = systemctl(e, "daemon-reload")
-				return e.out(map[string]any{"removed": path}, func(w io.Writer) { fmt.Fprintf(w, "removed %s\n", path) })
+				return e.out(map[string]any{"removed": path, "name": strings.TrimSuffix(unitFile, ".service")}, func(w io.Writer) { fmt.Fprintf(w, "removed %s\n", path) })
 			}
 		}}
 }
 
 func serviceStatusCmd() *command {
-	return &command{name: "status", summary: "show the service state",
+	return &command{name: "status", synopsis: "[--name emx]", summary: "show the service state",
 		build: func(fs *flag.FlagSet) action {
+			name := fs.String("name", "emx", "systemd user unit name")
 			return func(e *env, pos, _ []string) error {
 				if err := wantArgs("service status", pos, 0, 0); err != nil {
 					return err
 				}
-				out, _ := exec.CommandContext(e.ctx, "systemctl", "--user", "show", "emx.service",
+				unitFile, err := serviceUnitName(*name)
+				if err != nil {
+					return err
+				}
+				out, _ := exec.CommandContext(e.ctx, "systemctl", "--user", "show", unitFile,
 					"--property=LoadState,ActiveState,SubState,MainPID,ExecMainStartTimestamp").Output()
-				props := map[string]string{"unit": unitPath()}
+				props := map[string]string{"unit": unitPathFor(unitFile), "name": strings.TrimSuffix(unitFile, ".service")}
 				for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 					if k, v, ok := strings.Cut(l, "="); ok {
 						props[k] = v

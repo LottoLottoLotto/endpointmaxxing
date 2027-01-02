@@ -24,7 +24,11 @@ import (
 // restarts), health checks, idle unload, resource sampling, retention, config
 // watching and key-expiry alerts.
 func (g *Gateway) Run(ctx context.Context) {
+	g.locksMu.Lock()
+	g.runCtx = ctx
+	g.locksMu.Unlock()
 	g.watchEngines()
+	g.preload(ctx)
 	go g.every(ctx, 5*time.Second, g.monitor)
 	if iv := time.Duration(g.gw().HealthInterval); iv > 0 {
 		go g.every(ctx, iv, g.healthCheck)
@@ -514,11 +518,53 @@ func (g *Gateway) idleTTL(model string) time.Duration {
 	return time.Duration(g.gw().IdleUnload)
 }
 
+// isPreloaded reports whether model is pinned in gateway.preload.
+func (g *Gateway) isPreloaded(model string) bool {
+	return contains(g.gw().Preload, model)
+}
+
+// supervised reports whether the gateway restarts instance in on crash, failed health checks or canary drift.
+func (g *Gateway) supervised(in *runtime.Instance) bool {
+	return g.gw().RestartCrashed && (in.Owner == "gateway" || g.isPreloaded(in.Name))
+}
+
+// syncPreload starts any newly preloaded models when config.yaml reloads while Run(ctx) is active.
+func (g *Gateway) syncPreload() {
+	g.locksMu.Lock()
+	ctx := g.runCtx
+	g.locksMu.Unlock()
+	if ctx != nil && ctx.Err() == nil {
+		g.preload(ctx)
+	}
+}
+
+// preload starts registered models listed in gateway.preload in the background (reusing any already-running instance).
+func (g *Gateway) preload(ctx context.Context) {
+	models := append([]string(nil), g.gw().Preload...)
+	for _, model := range models {
+		go func(name string) {
+			if _, ok := g.App.RegisteredModel(name); !ok {
+				g.Log.Printf("preload: %q is not a registered model (see `emx model add`)", name)
+				return
+			}
+			if err := g.awaitTurn(ctx, name, ""); err != nil {
+				if ctx.Err() == nil {
+					g.Log.Printf("preload %s: %v", name, err)
+				}
+				return
+			}
+			if _, err := g.ensure(ctx, name, "", "", 0); err != nil && ctx.Err() == nil {
+				g.Log.Printf("preload %s: %v", name, err)
+			}
+		}(model)
+	}
+}
+
 // idleUnload stops evictable instances nobody used for their idle TTL.
 func (g *Gateway) idleUnload() {
 	ins, _ := runtime.List()
 	for _, in := range ins {
-		if !contains(g.gw().EvictOwners, in.Owner) || in.ReadyAt == nil || !in.Alive() {
+		if !contains(g.gw().EvictOwners, in.Owner) || g.isPreloaded(in.Name) || in.ReadyAt == nil || !in.Alive() {
 			continue
 		}
 		ttl := g.idleTTL(in.Name)
@@ -572,7 +618,7 @@ func (b *restartBudget) take(model string) bool {
 
 // restart relaunches a registered model the gateway was serving, within budget.
 func (g *Gateway) restart(in *runtime.Instance, why string) {
-	if !g.gw().RestartCrashed || in.Owner != "gateway" {
+	if !g.supervised(in) {
 		return
 	}
 	if _, ok := g.App.RegisteredModel(in.Name); !ok {
@@ -648,7 +694,7 @@ func (g *Gateway) healthCheck() {
 		case becameUnhealthy:
 			g.Log.Printf("%s failed %d health checks: no longer routed", in.ID, unhealthyAfter)
 			runtime.RecordEvent("unhealthy", in, fmt.Sprintf("%d consecutive failed health checks", unhealthyAfter))
-			if g.gw().RestartCrashed && in.Owner == "gateway" {
+			if g.supervised(in) {
 				g.waitIdle(in.ID, 30*time.Second)
 				if err := in.StopFor("unhealthy"); err != nil {
 					g.Log.Printf("stopping %s: %v", in.ID, err)

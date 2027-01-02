@@ -80,6 +80,8 @@ type Gateway struct {
 	Port int    `yaml:"port" json:"port"`
 	// Autostart launches a registered model on its first request.
 	Autostart bool `yaml:"autostart" json:"autostart"`
+	// Preload lists registered models the gateway starts on boot, keeps warm (never idle-unloads) and restarts on crash.
+	Preload []string `yaml:"preload,omitempty" json:"preload,omitempty"`
 	// Placement decides what may run together: "memory" fits models into free GPU memory and
 	// evicts least-recently-used instances of EvictOwners when needed; "exclusive" runs one
 	// model at a time (evicts every evictable instance); "off" launches without checks.
@@ -273,6 +275,16 @@ func (c *Config) validate() error {
 		if o != "gateway" && o != "mcp" && o != "cli" {
 			return fmt.Errorf("%s: gateway.evict_owners: %q (want gateway, mcp or cli)", ConfigPath(), o)
 		}
+	}
+	seenPreload := map[string]bool{}
+	for _, m := range c.Gateway.Preload {
+		if !NameRe.MatchString(m) {
+			return fmt.Errorf("%s: gateway.preload: %q must match %s", ConfigPath(), m, NameRe)
+		}
+		if seenPreload[m] {
+			return fmt.Errorf("%s: gateway.preload: %q listed twice", ConfigPath(), m)
+		}
+		seenPreload[m] = true
 	}
 	if c.Gateway.MaxConcurrency < 0 || c.Gateway.MaxQueue < 0 {
 		return fmt.Errorf("%s: gateway.max_concurrency and max_queue must be >= 0", ConfigPath())

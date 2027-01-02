@@ -161,6 +161,9 @@ func (g *Gateway) Reload() error {
 		if !reflect.DeepEqual(before.Mail, after.Mail) {
 			g.syncMail(true)
 		}
+		if !reflect.DeepEqual(before.Gateway.Preload, after.Gateway.Preload) {
+			g.syncPreload()
+		}
 	}
 	return nil
 }

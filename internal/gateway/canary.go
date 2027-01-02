@@ -76,7 +76,7 @@ func (g *Gateway) maybeCheckCanary(in *runtime.Instance) {
 			g.Log.Printf("%s: %s; marking unhealthy", inst.ID, why)
 			runtime.RecordEvent("canary_drift", inst, why)
 			g.setStatus(inst.ID, statusUnhealthy)
-			if g.gw().RestartCrashed && inst.Owner == "gateway" {
+			if g.supervised(inst) {
 				g.waitIdle(inst.ID, 10*time.Second)
 				if err := inst.StopFor("canary drift"); err == nil {
 					g.restart(inst, "canary drift")

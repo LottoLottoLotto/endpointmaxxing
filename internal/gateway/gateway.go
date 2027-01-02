@@ -99,6 +99,8 @@ type Gateway struct {
 	canaries canaryState
 	// mail supervises the optional `mmx serve` AMail daemon (mail.go).
 	mail mailSupervisor
+	// runCtx is the lifetime context of Run(ctx), used when config reloads start newly preloaded models.
+	runCtx context.Context
 	// sampleErr is the last GPU listing error the sampler logged (only the sampler goroutine uses it).
 	sampleErr string
 

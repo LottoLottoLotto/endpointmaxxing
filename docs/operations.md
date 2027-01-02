@@ -144,11 +144,16 @@ names beyond the first 200 distinct ones (see
 [Governance](governance.md#prompt-policy-classification-and-errors)).
 
 ```sh
-emx service install --enable -- --port 7777   # systemd user unit; PATH captured from this shell
-emx service status
-emx service uninstall
-loginctl enable-linger $USER                         # keep it running after logout
+emx service install --enable -- --port 7777   # systemd user unit; PATH and EMX_HOME captured from this shell
+EMX_HOME=~/emx-rentals/home emx service install --name emx-rentals --enable -- --api-key-file ~/emx-rentals/master.key
+emx service status [--name emx-rentals]
+emx service uninstall [--name emx-rentals]
+sudo loginctl enable-linger $USER                    # keep user services running at boot and after logout
 ```
+
+Set `gateway.preload: [model-a, model-b]` in `config.yaml` for registered
+models that should start automatically whenever the gateway boots, stay warm
+(never idle-unload), and restart on crashes.
 
 The unit uses `KillMode=process`, so restarting or upgrading the gateway
 leaves running engines alone, and the new gateway picks them up again. On
