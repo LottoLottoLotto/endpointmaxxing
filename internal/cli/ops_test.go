@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -227,8 +228,8 @@ func TestServiceInstallSupportsNamedUnitsAndQuoting(t *testing.T) {
 	for _, want := range []string{
 		"Description=emx inference gateway (emx-rentals)",
 		`"/tmp/my keys/master.key"`,
-		"EMX_HOME=" + emxHome,
-		"EnvironmentFile=" + envFile,
+		"Environment=" + strconv.Quote("EMX_HOME="+emxHome),
+		"EnvironmentFile=" + systemdQuoteArg(envFile),
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(txt, want) {
