@@ -612,7 +612,18 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		if preAcquired {
 			reservedID = ""
 		}
-		lastErr = g.forward(mw, r, in, api, body, rec.ID, call, preAcquired)
+		attemptBody := body
+		if call == nil {
+			hints := []string{rec.Model, in.Name, in.Engine}
+			if reg, ok := g.App.RegisteredModel(rec.Model); ok {
+				hints = append(hints, reg.Source, reg.Engine)
+				for eng, av := range reg.Args {
+					hints = append(hints, eng, strings.Join(av, " "))
+				}
+			}
+			attemptBody = normalizeThinkingParams(body, api, hints...)
+		}
+		lastErr = g.forward(mw, r, in, api, attemptBody, rec.ID, call, preAcquired)
 		if lastErr == nil || mw.status != 0 || r.Context().Err() != nil {
 			break
 		}

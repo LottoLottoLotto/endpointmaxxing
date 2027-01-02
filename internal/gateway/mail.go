@@ -128,45 +128,66 @@ func LocalGatewayAPIURL(gw config.Gateway) string {
 	return fmt.Sprintf("%s://%s/v1", scheme, net.JoinHostPort(host, fmt.Sprint(port)))
 }
 
+// DisableThinkingExtraBody returns the engine-appropriate extraBody map to suppress
+// reasoning/thinking tokens for modelName (plus optional extra hints such as engine or source repo).
+func DisableThinkingExtraBody(modelName string, hints ...string) map[string]any {
+	all := append([]string{modelName}, hints...)
+	if UsesReasoningEffortInsteadOfChatTemplateKwargs(all...) {
+		return map[string]any{"reasoning_effort": "low"}
+	}
+	return map[string]any{
+		"chat_template_kwargs": map[string]any{"enable_thinking": false},
+	}
+}
+
 // WriteMailbotConfig writes $MMX_HOME/mailbot.json atomically from m and apiURL.
 // recepKeyEnv and answerKeyEnv are optional env var names for Authorization: Bearer.
-func WriteMailbotConfig(m config.Mail, apiURL, recepKeyEnv, answerKeyEnv string) (string, error) {
+func WriteMailbotConfig(m config.Mail, apiURL, recepKeyEnv, answerKeyEnv string, modelHints ...map[string][]string) (string, error) {
+	if err := m.Validate(); err != nil {
+		return "", err
+	}
 	home := m.ResolvedHome()
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return "", fmt.Errorf("creating MMX_HOME %s: %w", home, err)
 	}
-	var extra map[string]any
-	if m.DisableThinking {
-		extra = map[string]any{
-			"chat_template_kwargs": map[string]any{"enable_thinking": false},
+	var hintsByModel map[string][]string
+	if len(modelHints) > 0 {
+		hintsByModel = modelHints[0]
+	}
+	extraFor := func(model string) map[string]any {
+		if !m.DisableThinking {
+			return nil
 		}
+		return DisableThinkingExtraBody(model, hintsByModel[model]...)
 	}
 	doc := mailbotFile{
 		DefaultRoute: m.DefaultRoute,
 	}
 	if strings.TrimSpace(m.Receptionist) != "" {
+		recModel := strings.TrimSpace(m.Receptionist)
 		doc.Receptionist = &mailbotModelEntry{
 			URL:            apiURL,
-			Model:          strings.TrimSpace(m.Receptionist),
+			Model:          recModel,
 			APIKeyEnv:      recepKeyEnv,
 			TimeoutSeconds: 20,
-			ExtraBody:      extra,
+			ExtraBody:      extraFor(recModel),
 		}
 	}
 	if strings.TrimSpace(m.Answer) != "" {
+		ansModel := strings.TrimSpace(m.Answer)
 		maxTok := m.MaxTokens
 		if maxTok <= 0 {
 			maxTok = 1024
 		}
 		doc.Answer = &mailbotModelEntry{
 			URL:            apiURL,
-			Model:          strings.TrimSpace(m.Answer),
+			Model:          ansModel,
 			APIKeyEnv:      answerKeyEnv,
 			SystemPrompt:   m.SystemPrompt,
 			ContextFile:    m.ContextFile,
 			MaxTokens:      maxTok,
 			TimeoutSeconds: 120,
-			ExtraBody:      extra,
+			ExtraBody:      extraFor(ansModel),
 		}
 	}
 	if len(m.EscalateCommand) > 0 {
@@ -233,19 +254,64 @@ func (m *mailSupervisor) appendLog(line string) {
 	}
 }
 
+func loadMailEnvFile() map[string]string {
+	out := map[string]string{}
+	base := os.Getenv("EMX_HOME")
+	if base == "" {
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+			base = filepath.Join(xdg, "emx")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			base = filepath.Join(home, ".config", "emx")
+		}
+	}
+	if base == "" {
+		return out
+	}
+	raw, err := os.ReadFile(filepath.Join(base, "mail.env"))
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func (g *Gateway) mailKeyEnvs() (recepEnv, answerEnv string, extraEnv []string) {
-	// Respect explicit operator-provided scoped keys first, else fall back to master key when auth is on.
+	// Respect explicit operator-provided scoped keys first (env or ~/.config/emx/mail.env),
+	// else fall back to master key when auth is on.
+	fileEnv := loadMailEnvFile()
 	if v := strings.TrimSpace(os.Getenv("EMX_MAIL_RECEPTIONIST_KEY")); v != "" {
 		recepEnv = "EMX_MAIL_RECEPTIONIST_KEY"
+	} else if v := fileEnv["EMX_MAIL_RECEPTIONIST_KEY"]; v != "" {
+		recepEnv = "EMX_MAIL_RECEPTIONIST_KEY"
+		extraEnv = append(extraEnv, "EMX_MAIL_RECEPTIONIST_KEY="+v)
 	}
 	if v := strings.TrimSpace(os.Getenv("EMX_MAIL_ANSWER_KEY")); v != "" {
 		answerEnv = "EMX_MAIL_ANSWER_KEY"
+	} else if v := fileEnv["EMX_MAIL_ANSWER_KEY"]; v != "" {
+		answerEnv = "EMX_MAIL_ANSWER_KEY"
+		extraEnv = append(extraEnv, "EMX_MAIL_ANSWER_KEY="+v)
 	}
 	if recepEnv != "" || answerEnv != "" {
-		return recepEnv, answerEnv, nil
+		return recepEnv, answerEnv, extraEnv
 	}
 	if v := strings.TrimSpace(os.Getenv("EMX_MAIL_API_KEY")); v != "" {
 		return "EMX_MAIL_API_KEY", "EMX_MAIL_API_KEY", nil
+	} else if v := fileEnv["EMX_MAIL_API_KEY"]; v != "" {
+		return "EMX_MAIL_API_KEY", "EMX_MAIL_API_KEY", []string{"EMX_MAIL_API_KEY=" + v}
 	}
 	if g.APIKey != "" {
 		return "EMX_MAIL_API_KEY", "EMX_MAIL_API_KEY", []string{"EMX_MAIL_API_KEY=" + g.APIKey}
@@ -265,6 +331,30 @@ func (g *Gateway) startMail(ctx context.Context) {
 	}()
 }
 
+func (g *Gateway) mailModelHints(cfg *config.Config) map[string][]string {
+	out := map[string][]string{}
+	resolve := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		target := name
+		if aliased, ok := cfg.Alias(name); ok {
+			target = aliased
+			out[name] = append(out[name], target)
+		}
+		if reg, ok := g.App.RegisteredModel(target); ok {
+			out[name] = append(out[name], reg.Engine, reg.Source)
+			for eng, av := range reg.Args {
+				out[name] = append(out[name], eng, strings.Join(av, " "))
+			}
+		}
+	}
+	resolve(cfg.Mail.Receptionist)
+	resolve(cfg.Mail.Answer)
+	return out
+}
+
 // syncMail writes mailbot.json (when mail has any configuration) and ensures `mmx serve`
 // matches config.Mail.Enabled. If forceRestart is true and mail is enabled, an already-running
 // `mmx serve` is restarted so it picks up the new mailbot.json immediately.
@@ -274,7 +364,7 @@ func (g *Gateway) syncMail(forceRestart bool) {
 	recepEnv, answerEnv, extraEnv := g.mailKeyEnvs()
 
 	if mc.Enabled || mc.Receptionist != "" || mc.Answer != "" || mc.DefaultRoute != "" || mc.SystemPrompt != "" || len(mc.EscalateCommand) > 0 {
-		path, err := WriteMailbotConfig(mc, LocalGatewayAPIURL(cfg.Gateway), recepEnv, answerEnv)
+		path, err := WriteMailbotConfig(mc, LocalGatewayAPIURL(cfg.Gateway), recepEnv, answerEnv, g.mailModelHints(cfg))
 		g.mail.mu.Lock()
 		if err != nil {
 			g.mail.lastError = "mailbot.json: " + err.Error()

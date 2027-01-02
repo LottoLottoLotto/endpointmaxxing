@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/LottoLottoLotto/endpointmaxxing/internal/policy"
 )
 
 // Mail configures AMail (mmx serve) supervision and model routing through emx.
@@ -65,7 +67,35 @@ func expandTilde(p string) string {
 	return p
 }
 
-// Validate checks m for invalid route names, negative token limits, or malformed addresses.
+var mailSecretPolicy, _ = policy.Compile(&policy.Config{
+	Enabled:      true,
+	ScanMaxBytes: 1 << 20,
+	Rules: []policy.Rule{
+		{
+			Name:      "amail_context_secrets",
+			Detectors: []string{"private_key", "api_key", "aws_access_key", "jwt", "password_assignment"},
+			Severity:  "critical",
+			Action:    policy.ActionBlock,
+		},
+	},
+})
+
+func scanMailSecrets(label, text string) error {
+	if text == "" || mailSecretPolicy == nil {
+		return nil
+	}
+	flags, _ := mailSecretPolicy.Scan(text, policy.Scope{})
+	if len(flags) == 0 {
+		return nil
+	}
+	seen := make([]string, 0, len(flags))
+	for _, f := range flags {
+		seen = append(seen, f.Detector)
+	}
+	return fmt.Errorf("%s contains sensitive credentials (%s) that external AMail contacts on the answer route could extract; remove secrets before enabling", label, strings.Join(seen, ", "))
+}
+
+// Validate checks m for invalid route names, negative token limits, malformed addresses, or leaked secrets.
 func (m Mail) Validate() error {
 	switch m.DefaultRoute {
 	case "", "notify", "answer", "escalate":
@@ -80,6 +110,16 @@ func (m Mail) Validate() error {
 	}
 	if m.ContextFile != "" && (filepath.IsAbs(m.ContextFile) || strings.Contains(m.ContextFile, "..")) {
 		return fmt.Errorf("mail.context_file %q: must be a relative path inside MMX_HOME", m.ContextFile)
+	}
+	if err := scanMailSecrets("mail.system_prompt", m.SystemPrompt); err != nil {
+		return err
+	}
+	if m.ContextFile != "" {
+		if raw, err := os.ReadFile(filepath.Join(m.ResolvedHome(), m.ContextFile)); err == nil {
+			if err := scanMailSecrets("mail.context_file", string(raw)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

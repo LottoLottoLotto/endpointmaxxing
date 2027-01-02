@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/LottoLottoLotto/endpointmaxxing/internal/config"
@@ -155,4 +156,82 @@ func (a *authState) teamTokenQuota(t *config.Team, q *quota) {
 	u := a.teamUsage(t.Name)
 	q.tighter(t.TokensPerDay, u.dayTokens, untilNextDay())
 	q.tighter(t.TokensPerMonth, u.monthTokens, untilNextMonth())
+}
+
+// UsesReasoningEffortInsteadOfChatTemplateKwargs reports whether a model or engine uses
+// Mistral/Tekken or OpenAI reasoning_effort instead of Jinja chat_template_kwargs
+// (Mistral/Tekken engines like nc-serve reject chat_template_kwargs with HTTP 400).
+func UsesReasoningEffortInsteadOfChatTemplateKwargs(hints ...string) bool {
+	for _, h := range hints {
+		s := strings.ToLower(strings.TrimSpace(h))
+		if s == "" {
+			continue
+		}
+		for _, tok := range []string{
+			"nemochonk", "nc-serve", "mistral", "ministral", "devstral",
+			"magistral", "codestral", "pixtral", "tekken", "gpt-5",
+		} {
+			if strings.Contains(s, tok) {
+				return true
+			}
+		}
+		base := s
+		if idx := strings.LastIndex(base, "/"); idx >= 0 {
+			base = base[idx+1:]
+		}
+		for _, pfx := range []string{"o1-", "o1", "o3-", "o3", "o4-"} {
+			if base == pfx || (strings.HasSuffix(pfx, "-") && strings.HasPrefix(base, pfx)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizeThinkingParams rewrites chat_template_kwargs.enable_thinking into reasoning_effort
+// when forwarding to Mistral/Tekken or OpenAI-style engines that reject chat_template_kwargs
+// with HTTP 400. If reasoning_effort is already present, chat_template_kwargs.enable_thinking
+// is simply stripped.
+func normalizeThinkingParams(body []byte, api string, hints ...string) []byte {
+	if api != "chat" || !UsesReasoningEffortInsteadOfChatTemplateKwargs(hints...) {
+		return body
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return body
+	}
+	rawKw, ok := m["chat_template_kwargs"]
+	if !ok {
+		return body
+	}
+	var kw map[string]json.RawMessage
+	if json.Unmarshal(rawKw, &kw) != nil {
+		return body
+	}
+	rawEnable, hasEnable := kw["enable_thinking"]
+	if !hasEnable {
+		return body
+	}
+	var enable bool
+	if json.Unmarshal(rawEnable, &enable) != nil {
+		return body
+	}
+	delete(kw, "enable_thinking")
+	if len(kw) == 0 {
+		delete(m, "chat_template_kwargs")
+	} else if updatedKw, err := json.Marshal(kw); err == nil {
+		m["chat_template_kwargs"] = updatedKw
+	}
+	if _, hasEffort := m["reasoning_effort"]; !hasEffort {
+		effort := `"low"`
+		if enable {
+			effort = `"high"`
+		}
+		m["reasoning_effort"] = json.RawMessage(effort)
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
 }

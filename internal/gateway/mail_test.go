@@ -75,6 +75,46 @@ func TestWriteMailbotConfigAndAgents(t *testing.T) {
 	if got.Escalate == nil || len(got.Escalate.Command) != 1 || got.Escalate.Command[0] != "/usr/local/bin/action" {
 		t.Fatalf("unexpected escalate: %+v", got.Escalate)
 	}
+
+	// Mistral/Tekken/NemoChonk models get reasoning_effort="low" instead of chat_template_kwargs,
+	// and gateway normalizeThinkingParams rewrites chat_template_kwargs automatically.
+	mcTekken := config.Mail{
+		Home:            home,
+		Receptionist:    "qwen3-4b",
+		Answer:          "nemochonk-95b",
+		DisableThinking: true,
+	}
+	if _, err := WriteMailbotConfig(mcTekken, "http://127.0.0.1:7777/v1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	rawTekken, _ := os.ReadFile(path)
+	var gotTekken mailbotFile
+	if err := json.Unmarshal(rawTekken, &gotTekken); err != nil {
+		t.Fatal(err)
+	}
+	if gotTekken.Receptionist.ExtraBody["chat_template_kwargs"] == nil {
+		t.Fatalf("qwen3-4b expected chat_template_kwargs, got %+v", gotTekken.Receptionist.ExtraBody)
+	}
+	if gotTekken.Answer.ExtraBody["reasoning_effort"] != "low" || gotTekken.Answer.ExtraBody["chat_template_kwargs"] != nil {
+		t.Fatalf("nemochonk-95b expected reasoning_effort=low without chat_template_kwargs, got %+v", gotTekken.Answer.ExtraBody)
+	}
+	norm := normalizeThinkingParams([]byte(`{"model":"nemochonk-95b","chat_template_kwargs":{"enable_thinking":false},"messages":[]}`), "chat", "nemochonk-95b")
+	if strings.Contains(string(norm), "chat_template_kwargs") || !strings.Contains(string(norm), `"reasoning_effort":"low"`) {
+		t.Fatalf("normalizeThinkingParams failed: %s", string(norm))
+	}
+
+	// Context secret scanning blocks leaked API keys before writing mailbot.json.
+	if err := os.WriteFile(filepath.Join(home, "public_faq.md"), []byte("Key: lmx_1234567890abcdefghijklmnop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mcLeak := config.Mail{
+		Home:        home,
+		Answer:      "nemochonk-95b",
+		ContextFile: "public_faq.md",
+	}
+	if _, err := WriteMailbotConfig(mcLeak, "http://127.0.0.1:7777/v1", "", ""); err == nil || !strings.Contains(err.Error(), "sensitive credentials") {
+		t.Fatalf("expected WriteMailbotConfig to block leaked key in context_file, got: %v", err)
+	}
 }
 
 func TestMailSupervisorAndAPI(t *testing.T) {

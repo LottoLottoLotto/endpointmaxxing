@@ -107,8 +107,8 @@ var detectors = map[string]detector{
 		help: "JSON web tokens"},
 	"api_key": {re: regexp.MustCompile(`\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}|` +
 		`xox[abposr]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|` +
-		`sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|bhk_[0-9a-f]{40})`),
-		help: "API tokens with well-known prefixes (OpenAI, Anthropic, GitHub, Slack, Hugging Face, Google, GitLab, Stripe, ...)"},
+		`sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|bhk_[0-9a-f]{40}|lmx_[A-Za-z0-9_-]{20,}|emx_[A-Za-z0-9_-]{20,}|mmx_[A-Za-z0-9_-]{20,})`),
+		help: "API tokens with well-known prefixes (OpenAI, Anthropic, GitHub, Slack, Hugging Face, Google, GitLab, Stripe, LocalMaxxing, ...)"},
 	"password_assignment": {re: regexp.MustCompile(`(?i)(?:\b|_)(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*["']?[^\s"']{6,}`),
 		help: `credentials assigned in text or config ("password: hunter22", "API_KEY=...")`},
 	"prompt_injection": {re: regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules|messages)|` +
