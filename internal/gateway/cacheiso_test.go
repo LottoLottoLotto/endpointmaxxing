@@ -90,6 +90,34 @@ func TestHoldForComesFromMeasuredPromptSpeed(t *testing.T) {
 	}
 }
 
+// A short prompt's time is mostly start-up. Learned from many of them, the estimate must not hold a long
+// prompt back as if each of its tokens cost as much, and long prompts must correct it.
+func TestHoldForLongPromptsIsNotLearnedFromShortOnes(t *testing.T) {
+	var c cacheIsolation
+	took := func(tokens int64) time.Duration { // 90 ms to start, then 10,000 tokens/s
+		return 90*time.Millisecond + time.Duration(tokens)*100*time.Microsecond
+	}
+	for i := int64(0); i < 40; i++ {
+		c.learn("m", int(40+i)*4, 40+i, 0, 0, took(40+i))
+	}
+	if d := c.holdFor("m", 8000*4); d > time.Second {
+		t.Fatalf("8000 tokens with only ~60-token prompts measured: hold %v, want under 1s", d)
+	}
+	for i := 0; i < cacheMinSamples; i++ {
+		c.learn("m", 2000*4, 2000, 0, 0, took(2000))
+		c.learn("m", 8000*4, 8000, 0, 0, took(8000))
+	}
+	for i := int64(0); i < 40; i++ { // more short ones do not crowd the long ones out
+		c.learn("m", int(40+i)*4, 40+i, 0, 0, took(40+i))
+	}
+	for _, tokens := range []int64{1000, 2000, 5000, 8000, 16000} {
+		want := took(tokens)
+		if d := c.holdFor("m", int(tokens)*4); d < want*85/100 || d > want*115/100 {
+			t.Errorf("%d tokens: hold %v, want about %v", tokens, d, want)
+		}
+	}
+}
+
 // A prefix counts as everyone's once enough different clients sent it; one client's prompt never does, and
 // sending it many times from one client does not make it common.
 func TestSharedPrefixNeedsEnoughDifferentClients(t *testing.T) {
@@ -291,11 +319,34 @@ func TestIsolationHoldsAStreamsFirstByteNotItsHeaders(t *testing.T) {
 	if rec.flushedAt.IsZero() {
 		t.Fatal("stream headers were not flushed to the client")
 	}
-	if _, err := mw.Write([]byte("data: {\"choices\":[]}\n\n")); err != nil {
+	// The engine is read on during the hold, so its speed is measured, not the hold's length (which the next
+	// estimate would be learned from).
+	token := `data: {"choices":[{"delta":{"content":"a"}}]}` + "\n\n"
+	for range 2 {
+		if _, err := mw.Write([]byte(token)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ttft := mw.ttft(); ttft == nil || *ttft > hold/3 {
+		t.Fatalf("time to first token %v includes the %v hold", ttft, hold)
+	}
+	if rec.Body.Len() > 0 {
+		t.Fatalf("%q sent during the hold", rec.Body)
+	}
+	time.Sleep(time.Until(start.Add(hold + 5*time.Millisecond)))
+	if _, err := mw.Write([]byte(token)); err != nil {
 		t.Fatal(err)
 	}
-	if waited := time.Since(start); waited < hold-10*time.Millisecond {
-		t.Fatalf("first byte sent after %v, before the %v hold", waited, hold)
+	if got := rec.Body.String(); got != strings.Repeat(token, 3) {
+		t.Fatalf("after the hold: %q", got)
+	}
+
+	mw, rec = newWriter("text/event-stream")
+	start = time.Now()
+	mw.Write([]byte(token))
+	mw.flushIsolated() // the whole answer came during the hold
+	if waited := time.Since(start); waited < hold-10*time.Millisecond || rec.Body.String() != token {
+		t.Fatalf("a short answer: %q sent after %v, hold %v", rec.Body, waited, hold)
 	}
 
 	mw, _ = newWriter("application/json")

@@ -88,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `gateway.cache_isolation`, answers to long prompts were held back many
+  times too long (20 s for a 6,600-token prompt an engine reads in 0.6 s): the
+  prompt speed was learned from short prompts, whose time is mostly start-up,
+  and from answers that had themselves been held. Prompt times are now measured
+  per prompt length, and when the engine answers.
 - Configured endpoints that stop answering back off for another TTL and
   deduplicate concurrent `/v1/models` refreshes instead of stalling every
   request; `soleModel` also includes configured endpoints.

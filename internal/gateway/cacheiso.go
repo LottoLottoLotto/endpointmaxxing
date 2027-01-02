@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"io"
+	"math/bits"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -34,7 +34,7 @@ import (
 //     tell the same another way go: llama.cpp's timings (prompt_n, cache_n, prompt_ms: tokens computed and
 //     how fast), prompt_progress and tokens_cached.
 //   - The first byte of the answer is held back until the time the engine would take to compute the part of
-//     the prompt not explained by `own`, at the model's measured prompt speed. An answer sped up by another
+//     the prompt not explained by `own`, by the times measured on prompts of such lengths. An answer sped up by another
 //     client's cache then starts no sooner than one that was not; the client's own cache hits stay fast.
 //
 // Prompts many clients share (an agent's system prompt, common tool definitions) are not secret: once a
@@ -82,22 +82,54 @@ type clientPrints struct {
 	used   time.Time
 }
 
+// modelSpeed is how long a model takes to start answering prompts of different lengths without cache.
 type modelSpeed struct {
-	rates       []float64 // recent prompt tokens per second, to the first byte
-	bytesPerTok float64   // prompt bytes (promptBytes) per prompt token
+	buckets     [32]speedBucket // by prompt length: bucket i holds prompts of [2^i, 2^(i+1)) tokens
+	bytesPerTok float64         // prompt bytes (promptBytes) per prompt token
 	n           int
 }
 
-// cacheRateSamples is how many recent prompt speeds are kept per model.
-const cacheRateSamples = 32
+// speedBucket is the recent prompts of about one length, in the order they came.
+type speedBucket struct{ tokens, seconds []float64 }
 
-// tokPerSec is the model's prompt speed without cache: the median of recent speeds measured on prompts
-// neither the engine (cached count) nor the client's own history (a continued prompt) says were cached; the
-// median keeps the odd unreported hit, and a slow first request (kernel compilation), from moving it.
-func (s *modelSpeed) tokPerSec() float64 {
-	sorted := append([]float64(nil), s.rates...)
-	sort.Float64s(sorted)
+const (
+	cacheBucketSamples = 16 // recent prompts kept per bucket
+	// Prompts longer than any measured are estimated up to this many times the longest measured length.
+	cacheExtrapolate = 4
+)
+
+func (b *speedBucket) add(tokens, seconds float64) {
+	b.tokens, b.seconds = append(b.tokens, tokens), append(b.seconds, seconds)
+	if len(b.tokens) > cacheBucketSamples {
+		b.tokens, b.seconds = b.tokens[1:], b.seconds[1:]
+	}
+}
+
+func median(xs []float64) float64 {
+	sorted := slices.Sorted(slices.Values(xs))
 	return sorted[len(sorted)/2]
+}
+
+// seconds is the time the model takes to start answering a prompt of so many tokens without cache: read off
+// the line through each length's median, 0 while no length has cacheMinSamples. One rate for all lengths
+// would not do: every answer has a fixed start-up time, which makes short prompts look slow per token, and a
+// rate learned from them holds long ones back many times too long. The medians keep the odd unreported
+// cache hit, and a slow first request (kernel compilation), from moving the line.
+func (s *modelSpeed) seconds(tokens float64) float64 {
+	var t0, s0, slope float64
+	for i := range s.buckets {
+		b := &s.buckets[i]
+		if len(b.tokens) < cacheMinSamples {
+			continue
+		}
+		t1, s1 := median(b.tokens), median(b.seconds)
+		slope = max(s1-s0, 0) / (t1 - t0)
+		if tokens <= t1 {
+			return s0 + (tokens-t0)*slope
+		}
+		t0, s0 = t1, max(s0, s1)
+	}
+	return s0 + (min(tokens, t0*cacheExtrapolate)-t0)*slope
 }
 
 type cacheIsolation struct {
@@ -350,16 +382,13 @@ func (c *cacheIsolation) learn(model string, promptBytes int, prompt, cached, ow
 		s = &modelSpeed{}
 		c.speed[model] = s
 	}
-	rate, ratio := float64(prompt)/ttft.Seconds(), float64(promptBytes)/float64(prompt)
+	ratio := float64(promptBytes) / float64(prompt)
 	if s.n == 0 {
 		s.bytesPerTok = ratio
 	} else {
 		s.bytesPerTok += cacheEWMA * (ratio - s.bytesPerTok)
 	}
-	s.rates = append(s.rates, rate)
-	if len(s.rates) > cacheRateSamples {
-		s.rates = s.rates[1:]
-	}
+	s.buckets[min(bits.Len64(uint64(prompt))-1, len(s.buckets)-1)].add(float64(prompt), ttft.Seconds())
 	s.n++
 }
 
@@ -372,12 +401,11 @@ func (c *cacheIsolation) holdFor(model string, uncoveredBytes int) time.Duration
 	if s == nil || s.n < cacheMinSamples || s.bytesPerTok <= 0 {
 		return 0
 	}
-	rate := s.tokPerSec()
 	rest := float64(uncoveredBytes) / s.bytesPerTok
-	if rest <= 0 || rate <= 0 {
+	if rest <= 0 {
 		return 0
 	}
-	return time.Duration(rest / rate * float64(time.Second))
+	return time.Duration(s.seconds(rest) * float64(time.Second))
 }
 
 // cachedCountRe finds the cached-prompt-token counts of OpenAI and Anthropic usage objects.
@@ -555,7 +583,7 @@ type isolatedWrite struct {
 	hold     time.Time // zero: no hold
 	ctx      context.Context
 	sse      bool
-	pending  []byte // SSE: an unfinished line; JSON: the whole body, rewritten when it ends
+	pending  []byte // SSE: an unfinished line, or all that came during the hold; JSON: the whole body, rewritten when it ends
 	held     time.Duration
 	reported *int64 // the engine's own cached count, from the usage the meter read
 }

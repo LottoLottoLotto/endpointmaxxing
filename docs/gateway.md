@@ -170,8 +170,10 @@ without the engine's help:
   takes to compute the part of the prompt the client's own cache does not
   explain, at the model's measured prompt speed. An answer sped up by another
   client's cache starts no sooner than one computed in full; a client's own
-  cache hits stay fast. The speed is learned from requests the engine
-  computed without cache; until a model has 3 of them, answers are not held.
+  cache hits stay fast. The time is learned, per prompt length, from
+  streamed requests the engine computed without cache; until a model has 3 of
+  about one length, answers are not held, and a prompt is held for at most
+  the time of one 4 times as long as the longest learned from.
 
 A client is a key, or the client a delegating key acts for (see
 [Access](access.md)): a rental host agent passes each renter as its own

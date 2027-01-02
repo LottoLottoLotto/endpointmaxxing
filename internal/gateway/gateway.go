@@ -913,9 +913,6 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	if iw := w.iso; iw != nil && iw.sse && w.status < 400 {
-		iw.wait() // a stream's first byte, held as long as an uncached prompt would take (returns at once after)
-	}
 	if w.onWrite != nil {
 		w.onWrite()
 	}
@@ -924,7 +921,9 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 	if iw := w.iso; iw != nil && w.status < 400 {
 		if len(iw.pending)+len(p) <= maxIsolatedPending {
 			iw.pending = append(iw.pending, p...)
-			if !iw.sse { // a JSON answer is rewritten whole, when it ends (flushIsolated)
+			// A JSON answer is rewritten whole, when it ends (flushIsolated). A stream's first bytes are kept
+			// as long as an uncached prompt would take; reading on meanwhile times the engine, not the hold.
+			if !iw.sse || time.Now().Before(iw.hold) {
 				return len(p), nil
 			}
 			i := bytes.LastIndexByte(iw.pending, '\n')
@@ -934,6 +933,7 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 			out = isolateResponse(iw.pending[:i+1], iw.own, true)
 			iw.pending = append(iw.pending[:0], iw.pending[i+1:]...)
 		} else {
+			iw.wait()
 			if len(iw.pending) > 0 {
 				if err := w.send(isolateResponse(iw.pending, iw.own, iw.sse)); err != nil {
 					return 0, err
@@ -952,6 +952,7 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 // flushIsolated sends what cache isolation still holds when the engine's answer ends.
 func (w *meteredWriter) flushIsolated() {
 	if iw := w.iso; iw != nil && len(iw.pending) > 0 {
+		iw.wait()
 		w.send(isolateResponse(iw.pending, iw.own, iw.sse))
 		iw.pending = nil
 	}
